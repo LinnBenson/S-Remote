@@ -201,8 +201,7 @@ class RdpSession(app: Application) :
             id != 0L &&
                 _state.value == LinkState.CONNECTED &&
                 LibFreeRDP.sendKeyEvent(id, vk, down) // 实体按键发送扫描码，文本输入另走 Unicode 通道。
-        if (!ok && active()) error.value = keyboardSendError
-        else if (ok && error.value == keyboardSendError) error.value = ""
+        if (!ok && active()) notifyInput(keyboardSendError)
         ok
     }
 
@@ -387,6 +386,7 @@ class RdpSession(app: Application) :
             clipboardForeground = v
         }
         if (!v) {
+            inputNotice.value = null
             _inputEpoch.update { it + 1 }
             releaseKeys()
         }
@@ -406,6 +406,7 @@ class RdpSession(app: Application) :
         keys.releaseAll(notifyRemote = false)
         buttons.clear()
         lastClipboard = null
+        inputNotice.value = null
         _inputEpoch.update { it + 1 }
         certAnswer?.complete(0)
         authAnswer?.complete(null)
@@ -493,6 +494,7 @@ class RdpSession(app: Application) :
             buttons.release(sendNow = false)
             keys.retainReleasesForReconnect()
             lastResizeRequest = null
+            inputNotice.value = null
             _inputEpoch.update { it + 1 }
             _state.value = LinkState.RECONNECTING
             updateClipboardListener()
@@ -723,15 +725,55 @@ class RdpSession(app: Application) :
         }
     }
 
-    fun text(text: String) {
-        if (!active()) return
-        if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
-            error.value = "远端不支持系统键盘的 Unicode 文本输入，请改用自绘键盘。"
+    internal class InputNotice(val message: String, val action: (() -> Unit)?)
+    internal val inputNotice = MutableStateFlow<InputNotice?>(null)
+    private val clearNotice = Runnable { inputNotice.value = null }
+
+    private fun notifyInput(message: String, action: (() -> Unit)? = null) {
+        main.removeCallbacks(clearNotice)
+        inputNotice.value = InputNotice(message, action)
+        main.postDelayed(clearNotice, if (action == null) 3000L else 8000L)
+    }
+
+    /** 输入法提交的文字可能包含密码，只有用户明确点击才写入远端剪贴板。 */
+    private fun offerRemoteCopy(text: String) {
+        if (!clipboardForeground || !canSendClipboard(profile?.clipboard)) {
+            notifyInput("当前连接无法直接输入此文本，请开启向远端共享剪贴板")
             return
         }
-        for (c in text.take(4096)) {
-            LibFreeRDP.sendUnicodeKeyEvent(instance, c.code, true)
-            LibFreeRDP.sendUnicodeKeyEvent(instance, c.code, false)
+        val epoch = _inputEpoch.value
+        val id = instance
+        notifyInput("无法直接输入，点此复制到远端剪贴板") {
+            if (epoch == _inputEpoch.value && id == instance && active() &&
+                clipboardForeground && canSendClipboard(profile?.clipboard)
+            ) {
+                if (LibFreeRDP.sendClipboardData(id, text)) {
+                    lastClipboard = text
+                    notifyInput("已发送，请在远端粘贴")
+                } else notifyInput("远端剪贴板不可用")
+            }
+        }
+    }
+
+    fun text(text: String) {
+        if (text.isEmpty() || !active()) return
+        inputNotice.value = null
+        if (text.length > 4096) {
+            notifyInput("文本过长，请分段输入")
+            return
+        }
+        if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
+            if (!canTypeAsKeys(text)) offerRemoteCopy(text)
+            else if (!keys.typeAscii(text)) notifyInput(keyboardSendError)
+            return
+        }
+        for (c in text) {
+            if (!LibFreeRDP.sendUnicodeKeyEvent(instance, c.code, true) ||
+                !LibFreeRDP.sendUnicodeKeyEvent(instance, c.code, false)
+            ) {
+                notifyInput(keyboardSendError)
+                return
+            }
         }
     }
 

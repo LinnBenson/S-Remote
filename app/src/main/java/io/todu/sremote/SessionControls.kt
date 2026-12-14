@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -32,17 +33,19 @@ internal fun shiftAnchor(position: Float, pixels: Float, available: Float): Floa
 
 @Composable
 internal fun FloatingControl(
-    open: Boolean,
+    icon: String,
+    desc: String,
     modifier: Modifier,
     onToggle: () -> Unit,
     onDragStarted: () -> Unit = {},
+    iconOffset: Dp = 0.dp,
+    active: Boolean = false,
     onDrag: (Offset) -> Unit,
 ) {
     val toggle by rememberUpdatedState(onToggle)
     val drag by rememberUpdatedState(onDrag)
     val dragStarted by rememberUpdatedState(onDragStarted)
     val hapticView = LocalView.current
-    val desc = if (open) "关闭悬浮菜单" else "打开悬浮菜单"
     var dragging by remember { mutableStateOf(false) }
     Box(
         modifier
@@ -103,12 +106,11 @@ internal fun FloatingControl(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.size(26.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(dark.copy(alpha = if (dragging) .78f else .53f)),
+            Modifier.offset(x = iconOffset).size(26.dp)
+                .background(if (dragging) Color.White.copy(alpha = .18f) else Color.Transparent, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            SIcon(if (open) "x" else "sliders", desc, Color.White.copy(alpha = .94f), 15)
+            SIcon(icon, desc, if (active) Color(0xffa8d4ff) else Color.White, 16)
         }
     }
 }
@@ -218,9 +220,10 @@ internal fun BoxScope.ConnectionNotice(
 
 /** 优先显示需要处理的错误，避免和服务端协商结果重叠。 */
 @Composable
-internal fun BoxScope.SessionMessage(negotiated: String, error: String) {
+internal fun BoxScope.SessionMessage(negotiated: String, error: String, notice: RdpSession.InputNotice? = null) {
     val hasError = error.isNotBlank()
-    val message = if (hasError) error else negotiated
+    val action = if (hasError) null else notice?.action
+    val message = if (hasError) error else notice?.message ?: negotiated
     if (message.isBlank()) return
     Text(
         message,
@@ -233,6 +236,7 @@ internal fun BoxScope.SessionMessage(negotiated: String, error: String) {
                     if (hasError) dark else dark.copy(alpha = .65f),
                     RoundedCornerShape(7.dp),
                 )
-                .padding(6.dp),
+                .then(if (action != null) Modifier.clickable(onClick = action) else Modifier)
+                .padding(if (action != null) 12.dp else 6.dp),
     )
 }

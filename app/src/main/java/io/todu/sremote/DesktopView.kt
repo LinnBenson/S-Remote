@@ -28,6 +28,7 @@ internal fun pointerScale(w: Int, h: Int, density: Float): Float =
 class DesktopView(context: Context) : View(context) {
     var session: RdpSession? = null
     var relativeMode = false
+    var deckVisible = false
     var zoom = 1f
     var imeEnabled = false
     var showEntireAtBase = false
@@ -134,7 +135,7 @@ class DesktopView(context: Context) : View(context) {
             val f = s.frame ?: return
             var g = geometry() ?: return
             val cursor = s.cursor()
-            if (!fitting && s.pointerFollowsViewport && cursor != lastCursor) {
+            if ((deckVisible || relativeMode) && !fitting && s.pointerFollowsViewport && cursor != lastCursor) {
                 val offset =
                     g.panToReveal(cursor.first, cursor.second, width, height, slop.toFloat())
                 if (panX != offset.first || panY != offset.second) {
@@ -155,7 +156,8 @@ class DesktopView(context: Context) : View(context) {
             }
             val pointer = s.remotePointer
             if (
-                (!pointer.hidden || relativeMode || s.pointerFollowsViewport) &&
+                (deckVisible || relativeMode) &&
+                    (!pointer.hidden || relativeMode || s.pointerFollowsViewport) &&
                     s.state.value == LinkState.CONNECTED
             ) {
                 val x = g.left + cursor.first * g.scale

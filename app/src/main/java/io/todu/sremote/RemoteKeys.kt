@@ -19,6 +19,8 @@ internal class RemoteKeys(private val send: (Int, Boolean) -> Boolean) {
     private val physical = linkedSetOf<Int>()
     private val pendingReleases = linkedSetOf<Int>()
 
+    val idle get() = deck.isEmpty() && physical.isEmpty()
+
     fun isDeckDown(vk: Int) = vk in deck
 
     fun event(vk: Int, down: Boolean, fromDeck: Boolean): Boolean {

@@ -8,7 +8,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -20,12 +21,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SessionScreen(
     session: RdpSession,
@@ -93,15 +96,51 @@ internal fun SessionScreen(
     var originY by remember { mutableFloatStateOf(0f) }
     var readyIme by remember { mutableStateOf(false) }
     var wasImeVisible by remember { mutableStateOf(false) }
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val imeVisible = WindowInsets.isImeVisible
     val systemIme = imeVisible || readyIme
+
+    fun hideSystemKeyboard() {
+        readyIme = false
+        desktop?.let { view ->
+            // 保持编辑器有效直到窗口确认输入法已收起。
+            val controller = (context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view) }
+            if (controller != null) controller.hide(WindowInsetsCompat.Type.ime())
+            else imm.hideSoftInputFromWindow(view.windowToken, 0)
+            if (!imeVisible) view.imeEnabled = false
+        }
+    }
+
+    fun toggleSystemKeyboard() {
+        open = false
+        val showing = desktop?.let {
+            ViewCompat.getRootWindowInsets(it)?.isVisible(WindowInsetsCompat.Type.ime())
+        } == true
+        if (showing || systemIme) {
+            hideSystemKeyboard()
+            return
+        }
+        deck = false
+        readyIme = true
+        session.releaseKeys()
+        desktop?.let { v ->
+            v.imeEnabled = true
+            v.requestFocus()
+            v.post {
+                // 快速再次点击或离开会话时，丢弃尚未执行的弹出请求。
+                if (!v.imeEnabled || !v.isAttachedToWindow) return@post
+                imm.restartInput(v)
+                val controller = (context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, v) }
+                if (controller != null) controller.show(WindowInsetsCompat.Type.ime())
+                else imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
     BackHandler {
         if (open && showZooms) showZooms = false
         else if (open) open = false
-        else if (systemIme) {
-            desktop?.let { imm.hideSoftInputFromWindow(it.windowToken, 0) }
-            readyIme = false
-        } else if (deck) {
+        else if (systemIme) hideSystemKeyboard()
+        else if (deck) {
             deck = false
             session.releaseKeys()
         } else exit()
@@ -175,6 +214,7 @@ internal fun SessionScreen(
                     update = { v ->
                         v.session = session
                         v.relativeMode = mouse
+                        v.deckVisible = showDeck
                         v.keepScreenOn = keyboardSettings.keepAwake && visible && state == LinkState.CONNECTED
                         v.onZoom = {
                             zoom = it
@@ -197,7 +237,7 @@ internal fun SessionScreen(
                     WindowInsets.safeDrawing
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(controlInsets)) {
-                    SessionMenu(open, showDeck, toggleMenu) {
+                    SessionMenu(open, showDeck, systemIme, toggleMenu, ::toggleSystemKeyboard) {
                         if (showZooms) {
                             ZoomChoices(zoom, { showZooms = false }) { level ->
                                 zoom = level
@@ -234,28 +274,12 @@ internal fun SessionScreen(
                                 if (showDeck) "收起自绘键盘" else "展开自绘键盘",
                                 if (showDeck) "chevrondown" else "keyboard",
                             ) {
-                                if (systemIme) {
-                                    desktop?.let { imm.hideSoftInputFromWindow(it.windowToken, 0) }
-                                    readyIme = false
-                                }
+                                if (systemIme) hideSystemKeyboard()
                                 deck = !showDeck
                                 open = false
                                 session.releaseKeys()
                             }
-                            MenuItem("弹出系统键盘", "keyboard") {
-                                open = false
-                                deck = false
-                                readyIme = true
-                                session.releaseKeys()
-                                desktop?.let { v ->
-                                    v.imeEnabled = true
-                                    v.requestFocus()
-                                    v.post {
-                                        imm.restartInput(v)
-                                        imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
-                                    }
-                                }
-                            }
+                            MenuItem(if (systemIme) "收起系统键盘" else "弹出系统键盘", "keyboard", ::toggleSystemKeyboard)
                             MenuItem("本地缩放  ${zoomLevelLabel((zoom*100).toInt()/100f)}", "expand") {
                                 showZooms = true
                             }
@@ -264,7 +288,8 @@ internal fun SessionScreen(
                     }
                     // 小窗口里菜单可能占满视口，关闭菜单后再显示远端提示。
                     if (!open && state == LinkState.CONNECTED) {
-                        SessionMessage(negotiated, error)
+                        val notice by session.inputNotice.collectAsState()
+                        SessionMessage(negotiated, error, notice)
                     }
                     if (state != LinkState.CONNECTED && !open)
                         ConnectionNotice(
