@@ -1,0 +1,547 @@
+package io.todu.sremote
+
+import kotlin.math.abs
+import kotlin.math.hypot
+
+internal enum class DeckScroll {
+    UP,
+    DOWN,
+    LEFT,
+    RIGHT,
+}
+
+/** 统一处理按键、触控板点击和跨区域手势，避免同一次触摸触发两种操作。 */
+internal class DeckInput(
+    private val slop: Float,
+    private val wheelStep: Float,
+    private val doubleTapMs: Long,
+    private val output: Output,
+    private val holdMs: Long = 500,
+) {
+    interface Output {
+        fun key(vk: Int, down: Boolean)
+
+        fun relative(dx: Float, dy: Float)
+
+        fun button(right: Boolean, down: Boolean)
+
+        fun dragButton(right: Boolean, down: Boolean): Boolean {
+            button(right, down)
+            return true
+        }
+
+        fun highlightSelection(active: Boolean) {}
+
+        fun scroll(direction: DeckScroll)
+
+        fun fn()
+
+        fun toggleMenu()
+
+        fun keyFeedback() {}
+
+        fun highlight(keys: Set<DeckKey>) {}
+
+        fun highlightPadButton(right: Boolean?) {}
+    }
+
+    data class Point(val id: Long, val x: Float, val y: Float)
+
+    private enum class Mode {
+        CANDIDATE,
+        KEYS,
+        MOVE,
+        SCROLL,
+        DRAG,
+        LONG_PRESS,
+        REPEAT,
+    }
+
+    private enum class Axis {
+        HORIZONTAL,
+        VERTICAL,
+    }
+
+    private data class Center(val x: Float, val y: Float)
+
+    private data class Finger(
+        val start: Point,
+        val key: DeckKey?,
+        val downAt: Long,
+        val modifiers: List<Finger>,
+        val zoneRight: Boolean?,
+        var last: Point = start,
+        var previous: Point = start,
+        var moved: Boolean = false,
+        var used: Boolean = false,
+        var upAt: Long? = null,
+    )
+
+    private data class Tap(
+        val key: DeckKey?,
+        val at: Point,
+        val until: Long,
+        val deferred: Boolean,
+    ) {
+        val pointerAnchor
+            get() = deferred && key?.isTapDragArea() == true
+    }
+
+    private val active = linkedMapOf<Long, Finger>()
+    private val cycle = mutableListOf<Finger>()
+    private val heldModifiers = linkedSetOf<Int>()
+    private var mode = Mode.CANDIDATE
+    private var pending: Tap? = null
+    private var armed: Tap? = null
+    private var holdAt: Long? = null
+    private var dragOwner: Long? = null
+    private var dragRight = false
+    private var wheel = 0f
+    private var scrollAxis: Axis? = null
+    private var lastCenter: Center? = null
+    private var scrollAnchor: Center? = null
+    private var scrollPair: Pair<Long, Long>? = null
+
+    /** 系统已结束整组触摸时，丢失抬起事件的触点不能带到下一轮。
+     * 正常结束时保留待确认的轻点，供同位置二次按压和拖动使用。
+     */
+    fun finishGesture() {
+        if (active.isNotEmpty()) cancel()
+    }
+
+    fun down(p: Point, key: DeckKey?, now: Long, zoneRight: Boolean? = null) {
+        if (active.isEmpty()) {
+            cycle.clear()
+            mode = Mode.CANDIDATE
+            wheel = 0f
+            scrollAxis = null
+            lastCenter = null
+            scrollAnchor = null
+            scrollPair = null
+            val t = pending
+            pending = null
+            // 轻触触控板或按键间隙后都允许再次按下拖动。
+            // 第二次落点允许少量偏移，即使落在相邻按键上也能继续拖动。
+            val pointerAnchor = t?.pointerAnchor == true
+            val sameOrigin =
+                zoneRight != true &&
+                    (key == t?.key ||
+                        (pointerAnchor &&
+                            (key?.isTapDragArea() == true || key?.action == DeckAction.KEY)))
+            val tolerance = slop * (if (pointerAnchor) 4f else 2f)
+            armed =
+                if (
+                    t != null &&
+                        now <= t.until &&
+                        sameOrigin &&
+                        hypot(p.x - t.at.x, p.y - t.at.y) <= tolerance
+                )
+                    t
+                else null
+            if (armed != t) emit(t)
+            // 修饰键可能一直按住等待组合键，松手后再判断是否单独长按。
+            holdAt = if (key != null && key.action != DeckAction.MODIFIER) now + holdMs else null
+        } else {
+            // 第二根手指按下后，转入组合键、滚动或右键判断。
+            flushArmed()
+            holdAt = null
+        }
+        val mods = active.values.filter { it.key?.action == DeckAction.MODIFIER && !it.moved }
+        val f = Finger(p, key, now, mods, zoneRight)
+        active[p.id] = f
+        if (key?.action == DeckAction.MODIFIER && (mode == Mode.CANDIDATE || mode == Mode.KEYS)) {
+            // 后按下的修饰键也要应用到仍在按住且尚未发送的按键。
+            active.values
+                .filter { it !== f && !it.moved && it.key?.action == DeckAction.KEY }
+                .forEach { prior ->
+                    val amended = prior.copy(modifiers = prior.modifiers + f)
+                    active[prior.start.id] = amended
+                    cycle[cycle.indexOf(prior)] = amended
+                }
+        }
+        cycle.add(f)
+        val chordKeys = active.values.filter { !it.moved && it.key?.action in CHORD_KEYS }
+        if (
+            mode == Mode.CANDIDATE &&
+                chordKeys.size >= 2 &&
+                chordKeys.any { it.key?.action == DeckAction.MODIFIER }
+        ) {
+            // 组合键一旦确定，手指微小移动就不再触发滚动。
+            mode = Mode.KEYS
+        }
+        if (
+            mode == Mode.KEYS &&
+                chordKeys.size >= 2 &&
+                chordKeys.all { it.key?.action == DeckAction.MODIFIER }
+        ) {
+            chordKeys.forEach { modifier ->
+                val vk = modifier.key!!.code
+                modifier.used = true
+                if (heldModifiers.add(vk)) output.key(vk, true)
+            }
+        }
+        if (active.size == 2) setScrollBaseline()
+        updateHighlight()
+    }
+
+    fun motion(points: List<Point>) {
+        if (mode == Mode.KEYS || mode == Mode.LONG_PRESS) return
+        for (finger in active.values) finger.previous = finger.last
+        points.forEach { p ->
+            val f = active[p.id] ?: return@forEach
+            f.last = p
+            val movementSlop =
+                if (armed?.pointerAnchor == true && cycle.size == 1) slop * .5f else slop
+            if (hypot(p.x - f.start.x, p.y - f.start.y) > movementSlop) f.moved = true
+        }
+        val first = active.values.firstOrNull() ?: return
+        if (mode == Mode.REPEAT) {
+            if (first.moved) {
+                holdAt = null
+                mode = Mode.LONG_PRESS
+                updateHighlight()
+            }
+            return
+        }
+        if (mode == Mode.DRAG) {
+            // 按住边缘按钮拖动时，另一根手指仍可移动指针。
+            val moving = active.values.firstOrNull { it.start.id != dragOwner } ?: first
+            move(moving.last.x - moving.previous.x, moving.last.y - moving.previous.y)
+        } else if (active.size >= 2) {
+            handleTwoFingerScroll()
+        } else if (mode == Mode.CANDIDATE && cycle.size == 1 && first.moved) {
+            holdAt = null
+            if (armed != null || first.zoneRight != null) {
+                val right = armed == null && first.zoneRight == true
+                armed = null // 拖动前取消暂存的点击，避免误发按键。
+                startDrag(first, right)
+            } else mode = Mode.MOVE
+            move(first.last.x - first.start.x, first.last.y - first.start.y)
+        } else if (mode == Mode.MOVE && cycle.size == 1) {
+            move(first.last.x - first.previous.x, first.last.y - first.previous.y)
+        }
+        updateHighlight()
+    }
+
+    private fun setScrollBaseline(): Center? {
+        val fingers = active.values.iterator()
+        if (!fingers.hasNext()) return null
+        val a = fingers.next().last
+        if (!fingers.hasNext()) return null
+        val b = fingers.next().last
+        val center = Center((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+        if (scrollPair?.first != a.id || scrollPair?.second != b.id) {
+            scrollPair = a.id to b.id
+            scrollAnchor = center
+            lastCenter = null
+            wheel = 0f
+        }
+        return center
+    }
+
+    private fun handleTwoFingerScroll() {
+        val center = setScrollBaseline() ?: return
+        val anchor = scrollAnchor ?: center
+        val before = lastCenter ?: anchor
+        val x = center.x - anchor.x
+        val y = center.y - anchor.y
+        val travel = maxOf(abs(x), abs(y))
+        // 即使位移不足一个滚轮刻度，也不能把滚动判成右键。
+        if (travel >= wheelStep || active.values.any { it.moved }) mode = Mode.SCROLL
+        if (mode == Mode.SCROLL && scrollAxis == null && travel >= minOf(wheelStep, slop)) {
+            scrollAxis = if (abs(x) > abs(y)) Axis.HORIZONTAL else Axis.VERTICAL
+            wheel = if (scrollAxis == Axis.HORIZONTAL) x else y
+        } else if (mode == Mode.SCROLL && scrollAxis != null) {
+            wheel += if (scrollAxis == Axis.HORIZONTAL) center.x - before.x else center.y - before.y
+        }
+        lastCenter = center
+        while (mode == Mode.SCROLL && scrollAxis != null && abs(wheel) >= wheelStep) {
+            val negative = wheel < 0f
+            output.scroll(
+                if (scrollAxis == Axis.HORIZONTAL) {
+                    if (negative) DeckScroll.RIGHT else DeckScroll.LEFT
+                } else if (negative) DeckScroll.DOWN else DeckScroll.UP
+            )
+            wheel += if (negative) wheelStep else -wheelStep
+        }
+    }
+
+    fun up(id: Long, now: Long) {
+        val f = active.remove(id) ?: return
+        f.upAt = now
+        holdAt = null
+        if (mode == Mode.DRAG && id == dragOwner) {
+            releaseDrag()
+            mode = Mode.SCROLL
+        }
+        if (mode == Mode.CANDIDATE && cycle.size == 1) {
+            when {
+                f.moved -> flushArmed()
+                f.key != null && now - f.downAt >= holdMs -> handleHold(f.key, now, false)
+                else -> solo(f, now)
+            }
+        } else if (mode == Mode.CANDIDATE && possiblePair()) {
+            if (active.isEmpty()) {
+                val releases = cycle.mapNotNull { it.upAt }
+                if (
+                    releases.size == 2 &&
+                        releases.max() - releases.min() <= PAIR_UP_MS &&
+                        now - cycle.first().downAt <= PAIR_HOLD_MS
+                ) {
+                    confirmedPadTap(true)
+                } else commitLifted()
+            }
+        } else if (mode == Mode.CANDIDATE || mode == Mode.KEYS) {
+            mode = Mode.KEYS
+            commitLifted()
+            if (f.key?.action == DeckAction.MODIFIER && heldModifiers.remove(f.key.code))
+                output.key(f.key.code, false)
+        }
+        if (active.isEmpty()) releaseModifiers()
+        updateHighlight()
+    }
+
+    private fun solo(f: Finger, now: Long) {
+        val prior = armed
+        armed = null
+        if (prior != null) {
+            emit(prior)
+            tap(f.key)
+            return
+        }
+        when (f.key?.action) {
+            DeckAction.PAD -> {
+                if (f.zoneRight != null || f.key.mouseButton != null)
+                    confirmedPadTap(f.zoneRight ?: (f.key.mouseButton == true))
+                else {
+                    rememberPointerClick(f, now)
+                }
+            }
+            DeckAction.GAP -> rememberPointerClick(f, now)
+            DeckAction.FN,
+            DeckAction.MENU -> tap(f.key)
+            else -> {
+                // 原地轻触立即反馈，等确定不会转为拖动后再发送按键。
+                // 发送时不再重复振动。
+                if (f.key != null) output.keyFeedback()
+                pending = Tap(f.key, f.start, now + minOf(doubleTapMs, KEY_RETAP_MS), f.key != null)
+            }
+        }
+    }
+
+    private fun rememberPointerClick(f: Finger, now: Long) {
+        output.keyFeedback()
+        pending = Tap(f.key, f.start, now + maxOf(doubleTapMs, POINTER_RETAP_MS), true)
+    }
+
+    fun expire(now: Long) {
+        pending
+            ?.takeIf { now >= it.until }
+            ?.let {
+                pending = null
+                emit(it)
+            }
+        val hold = holdAt
+        if (hold != null && now >= hold) {
+            holdAt = null
+            val f = active.values.singleOrNull()
+            if (f?.key != null && !f.moved && (mode == Mode.CANDIDATE || mode == Mode.REPEAT)) {
+                handleHold(f.key, now, true)
+                updateHighlight()
+            }
+        }
+    }
+
+    /** 每次连发都配对按下和释放。主线程延迟时不补发积压的按键。 */
+    private fun handleHold(key: DeckKey, now: Long, stillDown: Boolean) {
+        if (key.code == 0x08 || key.code in 0x25..0x28) {
+            flushArmed()
+            val first = mode != Mode.REPEAT
+            mode = Mode.REPEAT
+            tap(key, feedback = first)
+            if (stillDown) holdAt = now + REPEAT_MS
+        } else {
+            armed = null
+            mode = Mode.LONG_PRESS
+            confirmedPadTap(true)
+        }
+    }
+
+    fun nextWake(now: Long): Long? {
+        val deadline = pending?.until ?: holdAt ?: return null
+        return deadline.coerceAtLeast(now + 1)
+    }
+
+    fun accessibilityTap(key: DeckKey) {
+        val p = pending
+        pending = null
+        emit(p)
+        flushArmed()
+        tap(key)
+    }
+
+    fun cancel() {
+        releaseDrag()
+        releaseModifiers()
+        pending = null
+        armed = null
+        holdAt = null
+        active.clear()
+        cycle.clear()
+        mode = Mode.CANDIDATE
+        updateHighlight()
+    }
+
+    private fun possiblePair() =
+        cycle.size == 2 &&
+            cycle[1].downAt - cycle[0].downAt <= PAIR_DOWN_MS &&
+            cycle.none { it.moved } &&
+            (cycle.any { it.key?.action == DeckAction.GAP } ||
+                cycle.none { it.key?.action in PAIR_RESERVED })
+
+    private fun commitLifted() {
+        cycle
+            .filter { it.upAt != null && !it.used && !it.moved }
+            .sortedBy { it.upAt }
+            .forEach(::commitKey)
+    }
+
+    private fun commitKey(f: Finger) {
+        val k = f.key ?: return
+        when (k.action) {
+            DeckAction.MODIFIER -> {
+                if (heldModifiers.remove(k.code)) output.key(k.code, false)
+                else if (!f.used && active.values.none { f in it.modifiers }) tap(k)
+            }
+            DeckAction.KEY -> {
+                val supplied =
+                    (f.modifiers +
+                            active.values.filter {
+                                it.key?.action == DeckAction.MODIFIER && !it.moved
+                            })
+                        .filter { !it.moved }
+                        .distinctBy { it.key!!.code }
+                val temporary = mutableListOf<Int>()
+                supplied.forEach { m ->
+                    val vk = m.key!!.code
+                    m.used = true
+                    if (heldModifiers.add(vk)) output.key(vk, true)
+                    if (active[m.start.id] !== m) temporary.add(vk)
+                }
+                tap(k)
+                temporary.asReversed().forEach {
+                    if (heldModifiers.remove(it)) output.key(it, false)
+                }
+            }
+            DeckAction.PAD,
+            DeckAction.GAP -> Unit
+            else -> tap(k)
+        }
+        f.used = true
+    }
+
+    private fun startDrag(f: Finger, right: Boolean) {
+        if (!output.dragButton(right, true)) {
+            mode = Mode.MOVE
+            return
+        }
+        mode = Mode.DRAG
+        dragOwner = f.start.id
+        dragRight = right
+        if (!right) {
+            output.keyFeedback()
+            output.highlightSelection(true)
+        }
+    }
+
+    private fun releaseDrag() {
+        if (dragOwner != null) {
+            output.dragButton(dragRight, false)
+            if (!dragRight) output.highlightSelection(false)
+        }
+        dragOwner = null
+    }
+
+    private fun releaseModifiers() {
+        heldModifiers.toList().asReversed().forEach { output.key(it, false) }
+        heldModifiers.clear()
+    }
+
+    private fun emit(t: Tap?) {
+        if (t?.deferred == true) tap(t.key, feedback = false)
+    }
+
+    private fun flushArmed() {
+        val t = armed
+        armed = null
+        emit(t)
+    }
+
+    private fun tap(key: DeckKey?, feedback: Boolean = true) {
+        val k = key ?: return
+        when (k.action) {
+            DeckAction.KEY,
+            DeckAction.MODIFIER -> {
+                if (feedback) output.keyFeedback()
+                output.key(k.code, true)
+                output.key(k.code, false)
+            }
+            DeckAction.PAD ->
+                if (feedback) confirmedPadTap(k.mouseButton == true)
+                else click(k.mouseButton == true)
+            DeckAction.GAP -> if (feedback) confirmedPadTap(false) else click(false)
+            DeckAction.FN -> {
+                output.keyFeedback()
+                output.fn()
+            }
+            DeckAction.MENU -> {
+                output.keyFeedback()
+                output.toggleMenu()
+            }
+        }
+    }
+
+    private fun confirmedPadTap(right: Boolean) {
+        output.keyFeedback()
+        click(right)
+    }
+
+    private fun click(right: Boolean) {
+        output.button(right, true)
+        output.button(right, false)
+    }
+
+    private fun move(dx: Float, dy: Float) {
+        if (dx != 0f || dy != 0f) output.relative(dx, dy)
+    }
+
+    private fun updateHighlight() {
+        output.highlight(
+            if (mode == Mode.CANDIDATE || mode == Mode.KEYS || mode == Mode.REPEAT)
+                active.values.filterNot { it.moved }.mapNotNull { it.key }.toSet()
+            else emptySet()
+        )
+        output.highlightPadButton(
+            when (mode) {
+                Mode.CANDIDATE -> active.values.singleOrNull()?.zoneRight
+                Mode.DRAG -> if (dragRight) true else null
+                else -> null
+            }
+        )
+    }
+
+    private companion object {
+        // 字母只短暂等待同键拖动，空白区保留更宽松的二次按压窗口。
+        const val KEY_RETAP_MS = 140L
+        const val REPEAT_MS = 65L
+        const val POINTER_RETAP_MS = 480L
+        const val PAIR_DOWN_MS = 105L
+        const val PAIR_UP_MS = 110L
+        const val PAIR_HOLD_MS = 325L
+        val PAIR_RESERVED = setOf(DeckAction.MODIFIER, DeckAction.FN, DeckAction.MENU)
+        val CHORD_KEYS = setOf(DeckAction.MODIFIER, DeckAction.KEY)
+    }
+}
+
+private fun DeckKey.isTapDragArea() =
+    action == DeckAction.GAP || action == DeckAction.PAD && mouseButton == null

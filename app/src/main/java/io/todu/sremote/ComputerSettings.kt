@@ -1,0 +1,306 @@
+package io.todu.sremote
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+internal fun ComputerState.ComputerForm(requestMic: () -> Unit) {
+    // 按窗口可用宽度分栏，展开屏与分屏共用同一份编辑草稿。
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 640.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Column(Modifier.weight(1f)) { ConnectionFields() }
+                Column(Modifier.weight(1f)) { DesktopOptions(requestMic) }
+            }
+        } else {
+            Column {
+                ConnectionFields()
+                DesktopOptions(requestMic)
+            }
+        }
+    }
+    if (devices.any { it.id == editing.id }) {
+        Spacer(Modifier.height(20.dp))
+        TextButton(onClick = { confirmRemove = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("删除电脑", color = Color(0xffad342d))
+        }
+    }
+}
+
+@Composable
+private fun ComputerState.ConnectionFields() {
+    GroupName("电脑")
+    Group {
+        Field("名称", editing.name) { editing = editing.copy(name = it) }
+        DividerLine()
+        Row(Modifier.fillMaxWidth()) {
+            Box(Modifier.weight(1f)) {
+                Field("主机地址", editing.host) { editing = editing.copy(host = it) }
+            }
+            Box(Modifier.width(96.dp)) {
+                val port = editing.port.takeIf { it > 0 }?.toString().orEmpty()
+                Field("端口", port, KeyboardType.Number) {
+                    editing = editing.copy(port = it.toIntOrNull() ?: 0)
+                }
+            }
+        }
+    }
+    GroupName("登录")
+    Group {
+        Field("用户名", editing.username) { editing = editing.copy(username = it) }
+        DividerLine()
+        ToggleRow("保存密码", rememberPassword, null) { enabled ->
+            rememberPassword = enabled
+            if (!enabled) passwordDraft = ""
+        }
+        if (rememberPassword) {
+            DividerLine()
+            TextField(
+                passwordDraft,
+                { passwordDraft = it },
+                Modifier.fillMaxWidth(),
+                label = { Text("密码") },
+                placeholder = {
+                    Text(
+                        if (originalCredential == editing.credentialIdentity()) "已保存，留空保留"
+                        else "输入密码"
+                    )
+                },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                colors =
+                    TextFieldDefaults.colors(
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White,
+                    ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComputerState.DesktopOptions(requestMic: () -> Unit) {
+    GroupName("显示")
+    Group {
+        Setting("远端分辨率", editing.resolution(), "monitor") { screen = "resolution" }
+        DividerLine()
+        if (editing.adaptiveFill == AdaptiveFill.OFF) {
+            Choice(
+                "本地缩放",
+                zoomLevelLabel(editing.initialZoom),
+                "expand",
+                zoomLevels.map(::zoomLevelLabel),
+                zoomLevels,
+            ) {
+                editing = editing.copy(initialZoom = it)
+            }
+            DividerLine()
+        }
+        Setting("画面与性能", icon = "sliders") { screen = "quality" }
+    }
+    GroupName("设备共享")
+    Group {
+        Setting("剪贴板", clipName(editing.clipboard), "clipboard") { screen = "clipboard" }
+        DividerLine()
+        Setting("声音播放", audioName(editing.audio), "volume") { screen = "sound" }
+        DividerLine()
+        ToggleRow("共享麦克风", editing.mic, "mic") { v ->
+            editing = editing.copy(mic = v)
+            if (v) requestMic()
+        }
+    }
+}
+
+@Composable
+internal fun ResolutionSettings(editing: Computer, update: (Computer) -> Unit) {
+
+    GroupName("分辨率")
+    val custom = editing.resolutionIsCustom()
+    Group {
+        (listOf(null) + resolutionPresets).forEach { pair ->
+            RadioRow(
+                pair?.let { "${it.first} × ${it.second}" } ?: "自动",
+                !custom && editing.width == pair?.first && editing.height == pair?.second,
+            ) {
+                update(editing.resolutionPreset(pair))
+            }
+            DividerLine()
+        }
+        RadioRow("自定义", custom) { update(editing.editCustomResolution()) }
+    }
+    if (custom) {
+        Spacer(Modifier.height(12.dp))
+        Group {
+            val locked = editing.ratioLock != null
+            Row(
+                Modifier.fillMaxWidth().padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Field(
+                        "宽度",
+                        editing.width?.takeIf { it > 0 }?.toString().orEmpty(),
+                        KeyboardType.Number,
+                    ) {
+                        update(editing.editResolutionWidth(it.toIntOrNull() ?: 0))
+                    }
+                    DividerLine()
+                    Field(
+                        "高度",
+                        editing.height?.takeIf { it > 0 }?.toString().orEmpty(),
+                        KeyboardType.Number,
+                        readOnly = locked,
+                    ) {
+                        update(editing.editResolutionHeight(it.toIntOrNull() ?: 0))
+                    }
+                }
+                FilledIconButton(
+                    onClick = { update(editing.toggleRatio()) },
+                    enabled = locked || (editing.width ?: 0) > 0 && (editing.height ?: 0) > 0,
+                    modifier = Modifier.size(42.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    colors =
+                        IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (locked) tint else paper
+                        ),
+                ) {
+                    SIcon(
+                        if (locked) "lock" else "lockopen",
+                        if (locked) "解锁宽高比" else "锁定宽高比",
+                        if (locked) blue else muted,
+                    )
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Group {
+        Choice(
+            "自适应铺满全屏",
+            editing.adaptiveFill.label,
+            "expand",
+            AdaptiveFill.entries.map { it.label },
+            AdaptiveFill.entries,
+        ) { update(editing.copy(adaptiveFill = it)) }
+    }
+}
+
+@Composable
+internal fun QualitySettings(editing: Computer, update: (Computer) -> Unit, avc: Boolean) {
+
+    GroupName("网络与效果")
+    Group {
+        Choice(
+            "网络配置",
+            when (editing.network) {
+                Network.AUTO -> "自动"
+                Network.LOW -> "低带宽"
+                Network.LAN -> "局域网"
+            },
+            "network",
+            listOf("自动", "低带宽", "局域网"),
+            Network.entries,
+        ) {
+            update(editing.copy(network = it))
+        }
+        DividerLine()
+        ToggleRow("远端视觉效果", editing.effects, "monitor") { update(editing.copy(effects = it)) }
+    }
+    GroupName("色深")
+    Group {
+        listOf(null, 16, 24, 32).forEachIndexed { i, d ->
+            if (i > 0) DividerLine()
+            RadioRow(d?.let { "$it 位" } ?: "自动协商", editing.colorDepth == d) {
+                update(editing.copy(colorDepth = d))
+            }
+        }
+    }
+    GroupName("画面传输")
+    Group {
+        Choice(
+            "图形编码",
+            when (editing.encoder) {
+                Encoder.AUTO -> "自动协商"
+                Encoder.AVC420 -> "H.264 / AVC420"
+                Encoder.COMPATIBILITY -> "兼容模式"
+            },
+            "monitor",
+            if (avc) listOf("自动协商", "H.264 / AVC420", "兼容模式") else listOf("自动协商", "兼容模式"),
+            if (avc) Encoder.entries else listOf(Encoder.AUTO, Encoder.COMPATIBILITY),
+        ) {
+            update(editing.copy(encoder = it))
+        }
+        DividerLine()
+        ToggleRow("位图缓存", editing.bitmapCache, "sliders") { update(editing.copy(bitmapCache = it)) }
+        DividerLine()
+        Choice(
+            "本地画面刷新",
+            editing.frameRefresh.label,
+            "monitor",
+            FrameRefresh.entries.map { it.label },
+            FrameRefresh.entries,
+        ) {
+            update(editing.copy(frameRefresh = it))
+        }
+    }
+    Note("限制本地画面刷新不减少远端流量，也不限制鼠标和键盘。设置在下次连接时生效。")
+}
+
+@Composable
+internal fun KeyboardPreferences(
+    keyboardSettings: KeyboardSettings,
+    updateKeyboard: (KeyboardSettings) -> Unit,
+    chooseTheme: () -> Unit,
+    about: () -> Unit,
+) {
+
+    GroupName("键盘与触控板")
+    Group {
+        Setting("键盘主题", keyboardSettings.theme.title, "keyboard", chooseTheme)
+        DividerLine()
+        DpSetting("按键最大高度", keyboardSettings.maxKeyHeightDp, KeyboardSettings.keyHeightRange) {
+            updateKeyboard(keyboardSettings.copy(maxKeyHeightDp = it))
+        }
+        DividerLine()
+        DpSetting("按键间距", keyboardSettings.spacingDp, KeyboardSettings.spacingRange) {
+            updateKeyboard(keyboardSettings.copy(spacingDp = it))
+        }
+    }
+    GroupName("应用")
+    Group { Setting("关于 S Remote", BuildConfig.VERSION_NAME, "info") { about() } }
+}
+
+@Composable
+internal fun ClipboardSettings(editing: Computer, update: (Computer) -> Unit) {
+    GroupName("文本剪贴板")
+    Group {
+        ClipboardMode.entries.forEachIndexed { i, c ->
+            if (i > 0) DividerLine()
+            RadioRow(clipName(c), editing.clipboard == c) { update(editing.copy(clipboard = c)) }
+        }
+    }
+    Note("默认关闭。仅在应用前台共享文本，不传输文件；标记为敏感的本地剪贴板不会发送。远端策略也可以限制共享。")
+}
+
+@Composable
+internal fun AudioSettings(editing: Computer, update: (Computer) -> Unit) {
+    GroupName("远端音频")
+    Group {
+        AudioMode.entries.forEachIndexed { i, a ->
+            if (i > 0) DividerLine()
+            RadioRow(audioName(a), editing.audio == a) { update(editing.copy(audio = a)) }
+        }
+    }
+    Note("音频播放与共享麦克风是独立设置。")
+}

@@ -1,0 +1,53 @@
+package io.todu.sremote
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+class ComputerStore(context: Context) {
+    private val prefs = context.getSharedPreferences("computers-v1", Context.MODE_PRIVATE)
+    fun read(): List<Computer> = runCatching {
+        val all = JSONArray(prefs.getString("list", "[]"))
+        (0 until all.length()).mapNotNull { i -> runCatching { decode(all.getJSONObject(i)) }.getOrNull() }
+    }.getOrDefault(emptyList())
+    fun save(list: List<Computer>) {
+        val a = JSONArray(); list.forEach { a.put(encode(it)) }
+        prefs.edit().putString("list", a.toString()).apply()
+    }
+    private fun encode(c: Computer) = JSONObject().apply {
+        if (c.keyboardHeights.isNotEmpty()) {
+            put("keyboardHeights", JSONObject().apply {
+                c.keyboardHeights.forEach { (layout, height) -> put(layout.name, height.toDouble()) }
+            })
+        }
+        put("adaptiveFill", c.adaptiveFill.name)
+        put("id", c.id); put("name",c.name); put("host",c.host); put("port",c.port); put("username",c.username)
+        put("width",c.width); put("height",c.height); put("customResolution",c.customResolution);put("frameRefresh",c.frameRefresh.name)
+        c.ratioLock?.let { put("ratioWidth",it.width);put("ratioHeight",it.height) }
+         put("depth",c.colorDepth); put("encoder",c.encoder.name)
+        put("clipboard",c.clipboard.name); put("audio",c.audio.name); put("mic",c.mic); put("network",c.network.name)
+        put("cache",c.bitmapCache); put("effects",c.effects); put("zoom",c.initialZoom.toDouble()); c.keyboardFraction?.let{put("keyboardFraction",it.toDouble())}; put("keyboardFn",c.keyboardFn)
+    }
+    private fun decode(o: JSONObject) = Computer(
+        id=o.getString("id"), name=o.optString("name"), host=o.optString("host"), port=o.optInt("port",3389), username=o.optString("username"),
+        width=o.takeUnless { it.isNull("width") }?.getInt("width"), height=o.takeUnless { it.isNull("height") }?.getInt("height"),
+        colorDepth=o.takeUnless { it.isNull("depth") }?.getInt("depth"), encoder=Encoder.valueOf(o.optString("encoder","AUTO")),
+        clipboard=ClipboardMode.valueOf(o.optString("clipboard","OFF")), audio=AudioMode.valueOf(o.optString("audio","OFF")),
+        mic=o.optBoolean("mic"), network=Network.valueOf(o.optString("network","AUTO")), bitmapCache=o.optBoolean("cache",true),
+        effects=o.optBoolean("effects"), initialZoom=o.optDouble("zoom",1.0).toFloat(),
+        keyboardHeights = buildMap {
+            val heights = o.optJSONObject("keyboardHeights") ?: return@buildMap
+            for (layout in KeyboardViewport.entries) {
+                val height = heights.optDouble(layout.name).toFloat()
+                if (height in keyboardHeightRange) put(layout, height)
+            }
+        },
+        keyboardFraction=o.optDouble("keyboardFraction").toFloat().takeIf{it.isFinite() && it in .26f.. .66f},
+        customResolution=o.optBoolean("customResolution"),
+        ratioLock=runCatching { ResolutionRatio(o.getInt("ratioWidth"),o.getInt("ratioHeight")) }.getOrNull(),
+        frameRefresh=runCatching { FrameRefresh.valueOf(o.optString("frameRefresh")) }.getOrDefault(FrameRefresh.REALTIME),
+        adaptiveFill = AdaptiveFill.entries.firstOrNull { it.name == o.optString("adaptiveFill") }
+            ?: AdaptiveFill.OFF,
+        keyboardFn=o.optBoolean("keyboardFn",false)
+    )
+}

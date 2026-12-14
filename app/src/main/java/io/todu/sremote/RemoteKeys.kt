@@ -1,0 +1,62 @@
+package io.todu.sremote
+
+/** 独立功能键需要设置扩展位，才能映射到正确的扫描码。 */
+internal fun rdpVirtualKey(vk: Int): Int =
+    when (vk) {
+        in 0x21..0x28,
+        0x2D,
+        0x2E,
+        0x5B,
+        0x5C,
+        0xA3,
+        0xA5 -> vk or 0x100
+        else -> vk
+    }
+
+/** 任一键盘仍按住时保持远端按键按下，Fn 仅在本地切换。 */
+internal class RemoteKeys(private val send: (Int, Boolean) -> Boolean) {
+    private val deck = linkedSetOf<Int>()
+    private val physical = linkedSetOf<Int>()
+    private val pendingReleases = linkedSetOf<Int>()
+
+    fun isDeckDown(vk: Int) = vk in deck
+
+    fun event(vk: Int, down: Boolean, fromDeck: Boolean): Boolean {
+        if (!flushPendingReleases()) return false
+        val mine = if (fromDeck) deck else physical
+        val other = if (fromDeck) physical else deck
+        if ((vk in mine) == down) return true
+        if (down) {
+            if (vk !in other && !send(rdpVirtualKey(vk), true)) return false
+            mine.add(vk)
+        } else {
+            mine.remove(vk)
+            if (vk !in other) {
+                if (send(rdpVirtualKey(vk), false)) return true
+                pendingReleases.add(vk)
+                return false
+            }
+        }
+        return true
+    }
+
+    fun flushPendingReleases(): Boolean {
+        val it = pendingReleases.iterator()
+        while (it.hasNext()) {
+            if (!send(rdpVirtualKey(it.next()), false)) return false
+            it.remove()
+        }
+        return true
+    }
+
+    fun retainReleasesForReconnect() {
+        pendingReleases.addAll((deck + physical).reversed())
+        deck.clear()
+        physical.clear()
+    }
+
+    fun releaseAll(notifyRemote: Boolean) {
+        retainReleasesForReconnect()
+        if (notifyRemote) flushPendingReleases() else pendingReleases.clear()
+    }
+}

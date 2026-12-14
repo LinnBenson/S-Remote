@@ -1,0 +1,770 @@
+package io.todu.sremote
+
+import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import com.freerdp.freerdpcore.services.LibFreeRDP
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+internal fun rdpPointerButtonFlags(right: Boolean, down: Boolean): Int =
+    (if (right) 0x2000 else 0x1000) or (if (down) 0x8000 else 0)
+
+internal fun rdpWheelFlags(direction: DeckScroll): Int {
+    val horizontal = direction == DeckScroll.LEFT || direction == DeckScroll.RIGHT
+    val negative = direction == DeckScroll.DOWN || direction == DeckScroll.LEFT
+    return (if (horizontal) 0x0400 else 0x0200) or ((if (negative) -120 else 120) and 0x01ff)
+}
+
+data class CertificatePrompt(
+    val host: String,
+    val subject: String,
+    val issuer: String,
+    val fingerprint: String,
+    val flags: Long,
+)
+
+internal data class RemotePointer(
+    val bitmap: Bitmap?,
+    val hotX: Int = 0,
+    val hotY: Int = 0,
+    val hidden: Boolean = false,
+)
+
+internal enum class CertificateTrust(val native: Int) {
+    REJECT(0),
+    ALWAYS(1),
+    ONCE(2),
+}
+
+enum class LinkState {
+    CLOSED,
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING,
+    FAILED,
+}
+
+/** 管理单个原生连接，屏幕尺寸变化和界面重组时复用当前会话。 */
+class RdpSession(app: Application) :
+    AndroidViewModel(app), LibFreeRDP.EventListener, LibFreeRDP.UIEventListener {
+    private val appContext = app.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private val _state = MutableStateFlow(LinkState.CLOSED)
+    val state = _state.asStateFlow()
+    private val _inputEpoch = MutableStateFlow(0L)
+    internal val inputEpoch = _inputEpoch.asStateFlow()
+    val error = MutableStateFlow("")
+    val negotiated = MutableStateFlow("")
+    val needsAuth = MutableStateFlow(false)
+    val certificate = MutableStateFlow<CertificatePrompt?>(null)
+    private val graphicsPending = java.util.concurrent.atomic.AtomicBoolean()
+    private val _visible = MutableStateFlow(true)
+    internal val visibility = _visible.asStateFlow()
+    private val visible get() = _visible.value
+
+    internal fun beginDraw() = graphicsPending.set(false)
+
+    fun setVisible(value: Boolean) {
+        _visible.value = value
+        synchronized(frameLock) { scheduler.setVisibleLocked(value) }
+        if (value) {
+            beginDraw()
+            repaint()
+        }
+    }
+
+    val drawVersion = MutableStateFlow(0L)
+    private val _remoteResolution = MutableStateFlow<Pair<Int, Int>?>(null)
+    val remoteResolution = _remoteResolution.asStateFlow()
+    val frameLock = Any()
+    @Volatile
+    var frame: Bitmap? = null
+        private set
+
+    internal val scheduler =
+        FrameScheduler(
+            main,
+            frameLock,
+            { if (instance == 0L || intentional) null else frame },
+            ::repaint,
+        )
+    @Volatile private var instance = 0L
+    @Volatile private var intentional = false
+    @Volatile private var reconnectingHandle = 0L
+    @Volatile private var certAnswer: CompletableFuture<Int>? = null
+    @Volatile private var authAnswer: CompletableFuture<Pair<String, String>?>? = null
+    var profile: Computer? = null
+        private set
+
+    internal fun retainedProfile(): Computer? =
+        profile?.takeIf { !intentional && _state.value != LinkState.CLOSED }
+
+    @Volatile private var savedCredentials: Pair<String, String>? = null
+    private var dims = 1280 to 720
+    @Volatile private var lastResizeRequest: Pair<Int, Int>? = null
+    private val _liveResolution = MutableStateFlow<LiveResolution>(LiveResolution.Automatic)
+    val liveResolution = _liveResolution.asStateFlow()
+    private val _liveResizeBusy = MutableStateFlow(false)
+    val liveResizeBusy = _liveResizeBusy.asStateFlow()
+
+    /** 窗口变化会取消上一次等待。发送成功不代表远端已经切换尺寸。 */
+    suspend fun resizeAutomaticDesktop(w: Int, h: Int): Boolean {
+        val computer = profile ?: return true
+        if (computer.width != null && computer.adaptiveFill == AdaptiveFill.OFF) return true
+        if (_liveResizeBusy.value || !active() || w <= 0 || h <= 0) return true
+        val target = computer.desktopSize(w, h, dims)
+        val id = instance
+        // 快速展开后又折回时，旧请求可能还在路上，即便当前尺寸相同也要覆盖它。
+        val superseded = lastResizeRequest?.let { it != target } == true
+        val result = applyMonitoredSize(
+            target,
+            remoteResolution,
+            { size ->
+                val sent = LibFreeRDP.sendMonitorLayout(id, size.first, size.second)
+                if (sent) lastResizeRequest = size
+                sent
+            },
+            timeoutMs = 2400,
+            superseded = superseded,
+        )
+        return result == LiveResizeResult.APPLIED || id != instance || !active()
+    }
+
+    internal suspend fun changeResolution(
+        choice: LiveResolution,
+        viewport: Pair<Int, Int>?,
+    ): LiveResizeResult {
+        val id = instance
+        if (id == 0L || !active() || _liveResizeBusy.value) return LiveResizeResult.UNAVAILABLE
+        val computer = profile?.let(choice::update) ?: return LiveResizeResult.UNAVAILABLE
+        if (choice is LiveResolution.Manual && manualSizeError(choice.width, choice.height) != null)
+            return LiveResizeResult.INVALID
+        if (viewport == null && (choice == LiveResolution.Automatic || computer.adaptiveFill != AdaptiveFill.OFF))
+            return LiveResizeResult.INVALID
+        val view = viewport ?: dims
+        val requested = computer.desktopSize(view.first, view.second, dims)
+        _liveResizeBusy.value = true
+        try {
+            val result =
+                applyMonitoredSize(
+                    requested,
+                    remoteResolution,
+                    { pair ->
+                        val sent =
+                            id == instance &&
+                                active() &&
+                                LibFreeRDP.sendMonitorLayout(id, pair.first, pair.second)
+                        if (sent) lastResizeRequest = pair
+                        sent
+                    },
+                )
+            if (id != instance || !active()) return LiveResizeResult.UNAVAILABLE
+            if (result == LiveResizeResult.APPLIED) {
+                profile = computer
+                lastResizeRequest = requested
+                _liveResolution.value = choice
+                negotiated.value = ""
+            } else lastResizeRequest = null
+            return result
+        } finally {
+            _liveResizeBusy.value = false
+        }
+    }
+
+    private var microphone = false
+    @Volatile private var mouseX = 0f
+    @Volatile private var mouseY = 0f
+    @Volatile
+    internal var remotePointer = RemotePointer(null)
+        private set
+
+    @Volatile
+    internal var pointerFollowsViewport = false
+        private set
+
+    private val keyboardSendError = "远端按键未能发送。"
+    private val keys = RemoteKeys { vk, down ->
+        val id = instance
+        val ok =
+            id != 0L &&
+                _state.value == LinkState.CONNECTED &&
+                LibFreeRDP.sendKeyEvent(id, vk, down) // 实体按键发送扫描码，文本输入另走 Unicode 通道。
+        if (!ok && active()) error.value = keyboardSendError
+        else if (ok && error.value == keyboardSendError) error.value = ""
+        ok
+    }
+
+    private val buttons = PointerButtons { right, down ->
+        LibFreeRDP.sendCursorEvent(
+            instance, mouseX.roundToInt(), mouseY.roundToInt(), rdpPointerButtonFlags(right, down)
+        )
+    }
+
+    fun cursor() = mouseX to mouseY
+
+    private fun repaint() {
+        if (visible) drawVersion.update { it + 1 }
+    }
+
+    fun avcAvailable() = runCatching { LibFreeRDP.hasH264Support() }.getOrDefault(false)
+
+    @Volatile private var clipboardForeground = false
+    @Volatile private var foregroundEpoch = 0L
+    private var lastClipboard: String? = null
+    private var clipboardMounted = false
+    private val cb by lazy {
+        appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    }
+    private val cbListener =
+        ClipboardManager.OnPrimaryClipChangedListener {
+            val id = instance
+            if (!canSendClipboard(profile?.clipboard) || !clipboardForeground || !active())
+                return@OnPrimaryClipChangedListener
+            val clip =
+                runCatching { cb.primaryClip }.getOrNull() ?: return@OnPrimaryClipChangedListener
+            if (
+                clip.description.extras?.getBoolean(SENSITIVE_CLIP_KEY) == true ||
+                    clip.itemCount == 0
+            )
+                return@OnPrimaryClipChangedListener
+            val text = clip.getItemAt(0).text?.toString() ?: return@OnPrimaryClipChangedListener
+            if (
+                id == instance &&
+                    text != lastClipboard &&
+                    text.length <= MAX_CLIPBOARD_CHARS &&
+                    LibFreeRDP.sendClipboardData(id, text)
+            )
+                lastClipboard = text
+        }
+
+    private fun updateClipboardListener() {
+        val mount = clipboardForeground && active() && canSendClipboard(profile?.clipboard)
+        if (clipboardMounted == mount) return
+        if (mount) cb.addPrimaryClipChangedListener(cbListener)
+        else cb.removePrimaryClipChangedListener(cbListener)
+        clipboardMounted = mount
+    }
+
+    fun start(
+        p: Computer,
+        username: String,
+        password: String,
+        width: Int,
+        height: Int,
+        micAllowed: Boolean,
+    ) {
+        if (instance != 0L) return
+        profile = p
+        val w = p.width
+        val h = p.height
+        _liveResolution.value =
+            if (w != null && h != null) LiveResolution.Manual(w, h, p.ratioLock)
+            else LiveResolution.Automatic
+        _remoteResolution.value = null
+        savedCredentials = username to password
+        dims = width to height
+        microphone = micAllowed
+        synchronized(frameLock) {
+            frame = null
+            scheduler.resetLocked(p.frameRefresh)
+        }
+        remotePointer = RemotePointer(null)
+        pointerFollowsViewport = false
+        repaint()
+        connect()
+    }
+
+    private val timing = ConnectionTiming()
+    @Volatile private var blockedRecovery = false
+    private var generation = 0L
+    private val recovery = NetworkRecovery(appContext, main) {
+        if (!intentional && visible && _state.value == LinkState.FAILED) retry()
+    }
+    private val reconnectTimeout = Runnable {
+        if (_state.value == LinkState.RECONNECTING && instance != 0L && !intentional) {
+            error.value = "重连超时，请检查网络后重试。"
+            LibFreeRDP.cancelConnection(instance)
+        }
+    }
+
+    private fun connect() {
+        val p = profile ?: return
+        if (instance != 0L || _state.value == LinkState.CONNECTING) return
+        recovery.stop()
+        error.value = ""
+        negotiated.value = ""
+        lastResizeRequest = null
+        intentional = false
+        blockedRecovery = false
+        _state.value = LinkState.CONNECTING
+        timing.start()
+        val attempt = ++generation
+        val size = dims
+        val mic = microphone
+        viewModelScope.launch(Dispatchers.IO) {
+            val prepared = try {
+                val profile = p.forCurrentNetwork(appContext)
+                ConnectionPreparation.prepare(
+                    appContext, p.encoder, profile.arguments(size.first, size.second, mic)
+                )
+            } catch (_: IllegalArgumentException) {
+                ConnectionPreparation(error = "请检查连接参数。")
+            }
+            // 用户可能已退出或改连另一台电脑。过期句柄从未启动，无需取消连接。
+            main.post {
+                if (attempt != generation || intentional) {
+                    if (prepared.handle != 0L) LibFreeRDP.freeInstance(prepared.handle)
+                } else startPrepared(prepared)
+            }
+        }
+    }
+
+    private fun startPrepared(prepared: ConnectionPreparation) {
+        val handle = prepared.handle
+        if (handle == 0L) {
+            error.value = prepared.error
+            _state.value = LinkState.FAILED
+            return
+        }
+        instance = handle
+        LibFreeRDP.setEventListener(this)
+        LibFreeRDP.register(handle, this)
+        if (!runCatching { LibFreeRDP.connect(handle) }.getOrDefault(false)) {
+            error.value = "无法启动远程连接。"
+            cleanup(handle, false)
+        }
+    }
+
+    fun cancelRecovery() = recovery.stop()
+
+    fun retry() {
+        if (_state.value == LinkState.FAILED) connect()
+    }
+
+    fun retryWithCredentials(username: String, password: String) {
+        if (_state.value != LinkState.FAILED || instance != 0L) return
+        savedCredentials = username to password
+        connect()
+    }
+
+    fun close() {
+        intentional = true
+        generation++
+        recovery.stop()
+        main.removeCallbacks(reconnectTimeout)
+        savedCredentials = null
+        certAnswer?.complete(0)
+        authAnswer?.complete(null)
+        releaseKeys()
+        val id = instance
+        if (id != 0L) LibFreeRDP.cancelConnection(id) else _state.value = LinkState.CLOSED
+    }
+
+    internal fun answerCertificate(trust: CertificateTrust) {
+        if (trust == CertificateTrust.REJECT) blockedRecovery = true
+        certAnswer?.complete(trust.native)
+    }
+
+    fun answerAuthentication(user: String?, pass: String) {
+        if (user == null) blockedRecovery = true
+        authAnswer?.complete(user?.let { it to pass })
+    }
+
+    fun foreground(v: Boolean) {
+        if (clipboardForeground != v) {
+            foregroundEpoch++
+            clipboardForeground = v
+        }
+        if (!v) {
+            _inputEpoch.update { it + 1 }
+            releaseKeys()
+        }
+        updateClipboardListener()
+        if (instance != 0L) LibFreeRDP.setForeground(instance, v)
+    }
+
+    private fun cleanup(id: Long, closed: Boolean) {
+        if (instance != id) return
+        main.removeCallbacks(reconnectTimeout)
+        val interrupted = !closed && _state.value == LinkState.RECONNECTING && !blockedRecovery
+        if (interrupted) recovery.afterDisconnect() else recovery.stop()
+        instance = 0
+        reconnectingHandle = 0
+        LibFreeRDP.unregister(id)
+        LibFreeRDP.freeInstance(id)
+        keys.releaseAll(notifyRemote = false)
+        buttons.clear()
+        lastClipboard = null
+        _inputEpoch.update { it + 1 }
+        certAnswer?.complete(0)
+        authAnswer?.complete(null)
+        certificate.value = null
+        needsAuth.value = false
+        updateClipboardListener()
+        synchronized(frameLock) {
+            frame = null
+            scheduler.resetLocked()
+        }
+        _remoteResolution.value = null
+        repaint()
+        _state.value = if (closed) LinkState.CLOSED else LinkState.FAILED
+    }
+
+    override fun OnPreConnect(instance: Long) = Unit
+
+    private fun resumeInput(id: Long, onlyAfterReconnect: Boolean = false) {
+        if (
+            instance != id ||
+                intentional ||
+                (onlyAfterReconnect && _state.value != LinkState.RECONNECTING)
+        )
+            return
+        main.removeCallbacks(reconnectTimeout)
+        if (!clipboardForeground) LibFreeRDP.setForeground(id, false)
+        timing.connected()
+        recovery.watch()
+        reconnectingHandle = 0
+        _state.value = LinkState.CONNECTED
+        buttons.flush()
+        keys.flushPendingReleases()
+        updateClipboardListener()
+    }
+
+    override fun OnConnectionSuccess(instance: Long) {
+        main.post { resumeInput(instance) }
+    }
+
+    override fun OnConnectionFailure(instance: Long) {
+        // 释放句柄前读取错误码，日志中不记录参数和凭据。
+        val native = runCatching { LibFreeRDP.lastError(instance) }.getOrNull()
+        main.post {
+            if (this.instance != instance) return@post
+            if (!isTransportFailure(native)) blockedRecovery = true
+            if (!intentional && error.value.isBlank()) error.value = connectionError(native)
+            cleanup(instance, intentional)
+        }
+    }
+
+    override fun OnDisconnecting(instance: Long) = Unit
+
+    override fun OnDisconnected(instance: Long) {
+        main.post {
+            if (this.instance != instance) return@post
+            if (!intentional && error.value.isBlank()) error.value = "远端已断开连接。"
+            cleanup(instance, intentional)
+        }
+    }
+
+    override fun OnSettingsChanged(width: Int, height: Int, bpp: Int) {
+        // 首次连接时在此处获取画面尺寸，后续调整才会触发尺寸回调。
+        setFrameSize(width, height, preserveSameSize = true)
+        noteNegotiatedSize(width, height, bpp)
+    }
+
+    private fun noteNegotiatedSize(width: Int, height: Int, bpp: Int) {
+        val p = profile ?: return
+        val expected = lastResizeRequest ?: p.desktopSize(dims.first, dims.second)
+        negotiated.value =
+            if (expected != (width to height) || (p.colorDepth != null && p.colorDepth != bpp))
+                "远端实际使用 ${width} × ${height} · ${bpp} 位"
+            else ""
+    }
+
+    override fun OnReconnecting(inst: Long) {
+        if (instance != inst || intentional) return
+        reconnectingHandle = inst
+        main.post {
+            if (instance != inst || intentional) return@post
+            if (_state.value != LinkState.RECONNECTING) main.postDelayed(reconnectTimeout, 45_000)
+            timing.reconnecting()
+            buttons.release(sendNow = false)
+            keys.retainReleasesForReconnect()
+            lastResizeRequest = null
+            _inputEpoch.update { it + 1 }
+            _state.value = LinkState.RECONNECTING
+            updateClipboardListener()
+        }
+    }
+
+    override fun OnAuthenticate(
+        user: StringBuilder,
+        domain: StringBuilder,
+        pass: StringBuilder,
+    ): Boolean {
+        val credentials =
+            savedCredentials
+                ?: run {
+                    val pending = CompletableFuture<Pair<String, String>?>()
+                    authAnswer = pending
+                    needsAuth.value = true
+                    try {
+                        pending.get(90, TimeUnit.SECONDS)
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        authAnswer = null
+                        needsAuth.value = false
+                    }
+                }
+                ?: return false
+        val (login, secret) = credentials
+        val sep = login.indexOf('\\')
+        user.setLength(0)
+        user.append(if (sep >= 0) login.substring(sep + 1) else login)
+        domain.setLength(0)
+        if (sep >= 0) domain.append(login.substring(0, sep))
+        pass.setLength(0)
+        pass.append(secret)
+        return !intentional
+    }
+
+    override fun OnGatewayAuthenticate(u: StringBuilder, d: StringBuilder, p: StringBuilder) = false
+
+    override fun OnVerifiyCertificateEx(
+        host: String,
+        port: Long,
+        commonName: String,
+        subject: String,
+        issuer: String,
+        fingerprint: String,
+        flags: Long,
+    ): Int {
+        val pending = CompletableFuture<Int>()
+        certAnswer = pending
+        if (intentional) {
+            certAnswer = null
+            return 0
+        }
+        certificate.value = CertificatePrompt("$host:$port", subject, issuer, fingerprint, flags)
+        return try {
+            pending.get(90, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            blockedRecovery = true
+            0
+        } finally {
+            certAnswer = null
+            certificate.value = null
+        }
+    }
+
+    private val certificateChanged = "远端证书已变化，已阻止连接。请向设备管理员核实证书。"
+
+    override fun OnVerifyChangedCertificateEx(
+        host: String,
+        port: Long,
+        commonName: String,
+        subject: String,
+        issuer: String,
+        fingerprint: String,
+        oldSubject: String,
+        oldIssuer: String,
+        oldFingerprint: String,
+        flags: Long,
+    ): Int {
+        blockedRecovery = true
+        error.value = certificateChanged
+        return 0
+    }
+
+    override fun OnExperimentalFeature(feature: Int) = false
+
+    override fun OnGraphicsResize(width: Int, height: Int, bpp: Int) {
+        setFrameSize(width, height, preserveSameSize = false)
+        noteNegotiatedSize(width, height, bpp)
+    }
+
+    private fun setFrameSize(width: Int, height: Int, preserveSameSize: Boolean) {
+        if (width <= 0 || height <= 0 || width.toLong() * height > 32_000_000L) return
+        _remoteResolution.value = width to height
+        synchronized(frameLock) {
+            val old = frame
+            if (old?.width == width && old.height == height) {
+                if (preserveSameSize) return
+                // 服务端可能重复通知相同尺寸，直接清空原位图。
+                // 避免在切换时同时占用两份大尺寸帧缓冲。
+                old.eraseColor(0)
+            } else frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            scheduler.resetLocked()
+            mouseX = if (old == null) width / 2f else mouseX.coerceIn(0f, (width - 1).toFloat())
+            mouseY = if (old == null) height / 2f else mouseY.coerceIn(0f, (height - 1).toFloat())
+        }
+        repaint()
+    }
+
+    override fun OnGraphicsUpdate(x: Int, y: Int, width: Int, height: Int) {
+        val id = instance
+        if (id == 0L || intentional) return
+        val drawNow =
+            synchronized(frameLock) {
+                val bitmap = frame ?: return
+                val left = x.coerceIn(0, bitmap.width)
+                val top = y.coerceIn(0, bitmap.height)
+                val right =
+                    (x.toLong() + width).coerceIn(left.toLong(), bitmap.width.toLong()).toInt()
+                val bottom =
+                    (y.toLong() + height).coerceIn(top.toLong(), bitmap.height.toLong()).toInt()
+                val changed =
+                    right > left &&
+                        bottom > top &&
+                        LibFreeRDP.updateGraphics(id, bitmap, left, top, right - left, bottom - top)
+                if (changed) timing.firstFrame()
+                changed && scheduler.changedLocked(left, top, right, bottom)
+            }
+        if (reconnectingHandle == id) main.post { resumeInput(id, onlyAfterReconnect = true) }
+        // 同一显示帧内可能收到大量小块更新，只唤醒一次界面。
+        if (drawNow && visible && graphicsPending.compareAndSet(false, true)) repaint()
+    }
+
+    override fun OnRemoteClipboardChanged(id: Long, data: String) {
+        val epoch = foregroundEpoch
+        if (
+            id != instance ||
+                !clipboardForeground ||
+                !active() ||
+                !canReceiveClipboard(profile?.clipboard) ||
+                data.length > MAX_CLIPBOARD_CHARS
+        )
+            return
+        main.post {
+            if (
+                !clipboardForeground ||
+                    epoch != foregroundEpoch ||
+                    id != instance ||
+                    !active() ||
+                    !canReceiveClipboard(profile?.clipboard) ||
+                    data == lastClipboard
+            )
+                return@post
+            val previous = lastClipboard
+            lastClipboard = data
+            if (runCatching { cb.setPrimaryClip(remoteTextClip(data)) }.isFailure)
+                lastClipboard = previous
+        }
+    }
+
+    override fun OnRemoteClipboardImageChanged(data: ByteArray) = Unit
+
+    override fun OnPointerSet(p: IntArray, w: Int, h: Int, x: Int, y: Int) {
+        if (w !in 1..384 || h !in 1..384 || p.size != w * h) return
+        remotePointer =
+            RemotePointer(
+                Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888),
+                x.coerceIn(0, w - 1),
+                y.coerceIn(0, h - 1),
+            )
+        repaint()
+    }
+
+    override fun OnPointerSetNull() {
+        remotePointer = RemotePointer(null, hidden = true)
+        repaint()
+    }
+
+    override fun OnPointerSetDefault() {
+        remotePointer = RemotePointer(null)
+        repaint()
+    }
+
+    override fun OnRailWindowUpdate(id: Long, w: Int, h: Int, p: IntArray) = Unit
+
+    override fun OnRailWindowMove(id: Long, x: Int, y: Int, w: Int, h: Int) = Unit
+
+    override fun OnRailWindowHide(id: Long) = Unit
+
+    override fun OnRailWindowDestroy(id: Long) = Unit
+
+    override fun OnRailSessionEnd() = Unit
+
+    override fun OnRailMonitoredDesktop(ids: LongArray, id: Long) = Unit
+
+    private fun active() = instance != 0L && !intentional && _state.value == LinkState.CONNECTED
+
+    fun tapKey(code: Int) {
+        deckKey(code, true)
+        deckKey(code, false)
+    }
+
+    fun deckKey(code: Int, down: Boolean) = deckKey(code, down, _inputEpoch.value)
+
+    internal fun deckKey(code: Int, down: Boolean, epoch: Long) {
+        if (active() && epoch == _inputEpoch.value) keys.event(code, down, fromDeck = true)
+    }
+
+    fun key(code: Int, down: Boolean) {
+        if (active()) keys.event(code, down, fromDeck = false)
+    }
+
+    fun releaseKeys() {
+        buttons.release(sendNow = instance != 0L && _state.value == LinkState.CONNECTED)
+        when (_state.value) {
+            LinkState.CONNECTED -> keys.releaseAll(notifyRemote = true)
+            LinkState.RECONNECTING -> keys.retainReleasesForReconnect()
+            else -> keys.releaseAll(notifyRemote = false)
+        }
+    }
+
+    fun text(text: String) {
+        if (!active()) return
+        if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
+            error.value = "远端不支持系统键盘的 Unicode 文本输入，请改用自绘键盘。"
+            return
+        }
+        for (c in text.take(4096)) {
+            LibFreeRDP.sendUnicodeKeyEvent(instance, c.code, true)
+            LibFreeRDP.sendUnicodeKeyEvent(instance, c.code, false)
+        }
+    }
+
+    fun move(x: Int, y: Int) = moveCursor(x.toFloat(), y.toFloat(), follow = false)
+
+    fun relative(dx: Float, dy: Float) = moveCursor(mouseX + dx, mouseY + dy, follow = true)
+
+    private fun moveCursor(x: Float, y: Float, follow: Boolean) {
+        if (!active()) return
+        // 只读已发布的位图尺寸，不等待像素复制。亚像素位移继续累积。
+        val b = frame ?: return
+        val oldX = mouseX.roundToInt()
+        val oldY = mouseY.roundToInt()
+        mouseX = x.coerceIn(0f, (b.width - 1).toFloat())
+        mouseY = y.coerceIn(0f, (b.height - 1).toFloat())
+        val px = mouseX.roundToInt()
+        val py = mouseY.roundToInt()
+        val changedMode = pointerFollowsViewport != follow
+        pointerFollowsViewport = follow
+        if (!changedMode && px == oldX && py == oldY) return
+        LibFreeRDP.sendCursorEvent(instance, px, py, 0x0800)
+        repaint()
+    }
+
+    fun button(right: Boolean = false, down: Boolean) {
+        tryPointerButton(right, down)
+    }
+
+    internal fun tryPointerButton(right: Boolean, down: Boolean): Boolean {
+        if (!active()) return false
+        return buttons.event(right, down)
+    }
+
+    fun scroll(down: Boolean) = scrollDeck(if (down) DeckScroll.DOWN else DeckScroll.UP)
+
+    internal fun scrollDeck(direction: DeckScroll) {
+        // 发送前由 FreeRDP 检查服务端是否支持横向滚动。
+        if (active()) LibFreeRDP.sendCursorEvent(instance, 0, 0, rdpWheelFlags(direction))
+    }
+
+    override fun onCleared() {
+        close()
+    }
+}
