@@ -33,6 +33,8 @@ internal fun SessionScreen(
     adaptiveFill: AdaptiveFill,
     layout: KeyboardViewport,
     keyboardFraction: Float?,
+    mouse: Boolean,
+    onMouseModeChange: (Boolean) -> Unit,
     keyboardMode: KeyboardMode,
     setKeyboardMode: (KeyboardMode) -> Unit,
     initialFn: Boolean,
@@ -69,7 +71,6 @@ internal fun SessionScreen(
     val negotiated by session.negotiated.collectAsState()
     val resolution by session.remoteResolution.collectAsState()
 
-    var mouse by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf(false) }
     var showZooms by remember { mutableStateOf(false) }
     val toggleMenu: () -> Unit = {
@@ -80,7 +81,7 @@ internal fun SessionScreen(
     var resizingDivider by remember(layout) { mutableStateOf(false) }
     var dividerFraction by remember(layout) { mutableStateOf(keyboardFraction) }
     var desktop by remember { mutableStateOf<DesktopView?>(null) }
-    LaunchedEffect(layout, inputEpoch, desktop) {
+    LaunchedEffect(layout, mouse, inputEpoch, desktop) {
         desktop?.resetInput()
     }
     var zoom by remember(layout) { mutableFloatStateOf(initialZoom) }
@@ -225,7 +226,7 @@ internal fun SessionScreen(
                                     }
                                 }
                             }
-                            InputModes(mouse) { mouse = it }
+                            InputModes(mouse, onMouseModeChange)
                             MenuItem(
                                 if (showDeck) "收起自绘键盘" else "展开自绘键盘",
                                 if (showDeck) "chevrondown" else "keyboard",

@@ -22,6 +22,11 @@ class ComputerStore(context: Context) {
                 c.zoomByLayout.forEach { (layout, zoom) -> put(layout.name, zoom.toDouble()) }
             })
         }
+        if (c.mouseLayouts.isNotEmpty()) {
+            put("mouseLayouts", JSONObject().apply {
+                c.mouseLayouts.forEach { put(it.name, true) }
+            })
+        }
         if (c.keyboardModes.isNotEmpty()) {
             put("keyboardModes", JSONObject().apply {
                 c.keyboardModes.forEach { (layout, mode) -> put(layout.name, mode.name) }
@@ -54,6 +59,12 @@ class ComputerStore(context: Context) {
             for (layout in KeyboardViewport.entries) {
                 val value = zooms.optDouble(layout.name).toFloat()
                 if (value in 1f..4f) put(layout, value)
+            }
+        },
+        mouseLayouts = buildSet {
+            val modes = o.optJSONObject("mouseLayouts") ?: return@buildSet
+            for (layout in KeyboardViewport.entries) {
+                if (modes.optBoolean(layout.name)) add(layout)
             }
         },
         keyboardModes = buildMap {

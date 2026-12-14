@@ -30,6 +30,7 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
             name = device.name + " 副本",
             keyboardFraction = null,
             keyboardHeights = emptyMap(),
+            mouseLayouts = emptySet(),
             keyboardModes = emptyMap(),
             zoomByLayout = emptyMap(),
         ))
@@ -125,12 +126,27 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
         store.save(order)
     }
 
-    fun storeSessionPreference(transform: (Computer) -> Computer) {
-        val id = candidate?.id
-        val updated = devices.map { if (it.id == id) transform(it) else it }
-        if (updated != devices) {
-            devices = updated
-            store.save(updated)
+    /** 只保存启用鼠标模式的布局，未设置的布局沿用触摸模式。 */
+    fun setMouseMode(layout: KeyboardViewport, enabled: Boolean) {
+        storeSessionPreference { device ->
+            val layouts = device.mouseLayouts
+            if ((layout in layouts) == enabled) return@storeSessionPreference device
+            device.copy(mouseLayouts = if (enabled) layouts + layout else layouts - layout)
         }
+    }
+
+    fun storeSessionPreference(transform: (Computer) -> Computer) {
+        val current = candidate ?: return
+        val index = devices.indexOfFirst { it.id == current.id }
+        val previous = devices.getOrNull(index) ?: current
+        val updated = transform(previous)
+        if (updated == previous) return
+        // 恢复的会话可能已不在列表中，只更新本次会话，避免重新创建配置。
+        if (index < 0) {
+            candidate = updated
+            return
+        }
+        devices = devices.toMutableList().also { it[index] = updated }
+        store.save(devices)
     }
 }

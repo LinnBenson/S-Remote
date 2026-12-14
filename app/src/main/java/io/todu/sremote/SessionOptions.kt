@@ -59,8 +59,8 @@ internal fun InputModes(mouse: Boolean, select: (Boolean) -> Unit) {
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Mode("触摸模式", "hand", !mouse, Modifier.weight(1f)) { select(false) }
-        Mode("鼠标模式", "mouse", mouse, Modifier.weight(1f)) { select(true) }
+        Mode("触摸模式", "hand", !mouse, Modifier.weight(1f)) { if (mouse) select(false) }
+        Mode("鼠标模式", "mouse", mouse, Modifier.weight(1f)) { if (!mouse) select(true) }
     }
     Spacer(Modifier.height(4.dp))
 }

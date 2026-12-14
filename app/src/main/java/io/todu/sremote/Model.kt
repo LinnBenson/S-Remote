@@ -74,6 +74,7 @@ data class Computer(
     val zoomByLayout: Map<KeyboardViewport, Float> = emptyMap(),
     val symbol: ComputerSymbol = ComputerSymbol.DESKTOP,
     val tint: ComputerTint = ComputerTint.BLUE,
+    val mouseLayouts: Set<KeyboardViewport> = emptySet(),
     val keyboardModes: Map<KeyboardViewport, KeyboardMode> = emptyMap(),
     val keyboardHeights: Map<KeyboardViewport, Float> = emptyMap(),
     val keyboardFraction: Float? = null,
