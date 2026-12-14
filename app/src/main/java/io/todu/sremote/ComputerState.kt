@@ -30,6 +30,7 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
             name = device.name + " 副本",
             keyboardFraction = null,
             keyboardHeights = emptyMap(),
+            keyboardModes = emptyMap(),
             zoomByLayout = emptyMap(),
         ))
     }

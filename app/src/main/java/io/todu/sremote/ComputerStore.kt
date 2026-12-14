@@ -22,6 +22,11 @@ class ComputerStore(context: Context) {
                 c.zoomByLayout.forEach { (layout, zoom) -> put(layout.name, zoom.toDouble()) }
             })
         }
+        if (c.keyboardModes.isNotEmpty()) {
+            put("keyboardModes", JSONObject().apply {
+                c.keyboardModes.forEach { (layout, mode) -> put(layout.name, mode.name) }
+            })
+        }
         if (c.keyboardHeights.isNotEmpty()) {
             put("keyboardHeights", JSONObject().apply {
                 c.keyboardHeights.forEach { (layout, height) -> put(layout.name, height.toDouble()) }
@@ -49,6 +54,16 @@ class ComputerStore(context: Context) {
             for (layout in KeyboardViewport.entries) {
                 val value = zooms.optDouble(layout.name).toFloat()
                 if (value in 1f..4f) put(layout, value)
+            }
+        },
+        keyboardModes = buildMap {
+            val modes = o.optJSONObject("keyboardModes")
+            val collapsed = o.optJSONObject("collapsedLayouts")
+            for (layout in KeyboardViewport.entries) {
+                val saved = modes?.optString(layout.name)
+                val mode = KeyboardMode.entries.firstOrNull { it.name == saved }
+                if (mode != null) put(layout, mode)
+                else if (collapsed?.optBoolean(layout.name) == true) put(layout, KeyboardMode.HIDDEN)
             }
         },
         keyboardHeights = buildMap {

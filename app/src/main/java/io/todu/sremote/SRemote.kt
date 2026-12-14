@@ -74,6 +74,10 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
         candidate?.adaptiveFill ?: AdaptiveFill.OFF,
         layout,
         device?.keyboardHeights?.get(layout) ?: device?.keyboardFraction,
+        keyboardMode = device?.keyboardModes?.get(layout) ?: KeyboardMode.DECK,
+        setKeyboardMode = { mode ->
+            storeSessionPreference { it.copy(keyboardModes = it.keyboardModes + (layout to mode)) }
+        },
         initialFn = candidate?.keyboardFn ?: false,
         keyboardSettings = keyboardSettings,
         saveZoom = { value ->

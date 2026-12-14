@@ -1,9 +1,7 @@
 package io.todu.sremote
 
 import android.app.Activity
-import android.content.Context
 import android.graphics.Rect
-import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -18,10 +16,8 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -37,6 +33,8 @@ internal fun SessionScreen(
     adaptiveFill: AdaptiveFill,
     layout: KeyboardViewport,
     keyboardFraction: Float?,
+    keyboardMode: KeyboardMode,
+    setKeyboardMode: (KeyboardMode) -> Unit,
     initialFn: Boolean,
     keyboardSettings: KeyboardSettings,
     saveZoom: (Float) -> Unit,
@@ -50,7 +48,6 @@ internal fun SessionScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val currentResolution by session.liveResolution.collectAsState()
     val visible by session.visibility.collectAsState()
@@ -66,9 +63,6 @@ internal fun SessionScreen(
         ctl?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose { ctl?.show(WindowInsetsCompat.Type.systemBars()) }
     }
-    val imm = remember {
-        context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-    }
     val state by session.state.collectAsState()
     val inputEpoch by session.inputEpoch.collectAsState()
     val error by session.error.collectAsState()
@@ -82,7 +76,6 @@ internal fun SessionScreen(
         showZooms = false
         open = !open
     }
-    var deck by remember { mutableStateOf(true) }
     var fn by remember { mutableStateOf(initialFn) }
     var resizingDivider by remember(layout) { mutableStateOf(false) }
     var dividerFraction by remember(layout) { mutableStateOf(keyboardFraction) }
@@ -94,64 +87,26 @@ internal fun SessionScreen(
     LaunchedEffect(layout, desktop) { desktop?.resetZoom(zoom) }
     var started by remember { mutableStateOf(false) }
     var originY by remember { mutableFloatStateOf(0f) }
-    var readyIme by remember { mutableStateOf(false) }
-    var wasImeVisible by remember { mutableStateOf(false) }
+    val deckExpanded = keyboardMode == KeyboardMode.DECK
     val imeVisible = WindowInsets.isImeVisible
-    val systemIme = imeVisible || readyIme
+    val systemIme = keyboardMode == KeyboardMode.SYSTEM || imeVisible
+    SessionIme(session, desktop, layout, keyboardMode, state, visible, imeVisible, setKeyboardMode)
 
-    fun hideSystemKeyboard() {
-        readyIme = false
-        desktop?.let { view ->
-            // 保持编辑器有效直到窗口确认输入法已收起。
-            val controller = (context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view) }
-            if (controller != null) controller.hide(WindowInsetsCompat.Type.ime())
-            else imm.hideSoftInputFromWindow(view.windowToken, 0)
-            if (!imeVisible) view.imeEnabled = false
-        }
+    fun selectKeyboard(mode: KeyboardMode) {
+        open = false
+        session.releaseKeys()
+        setKeyboardMode(mode)
     }
 
     fun toggleSystemKeyboard() {
-        open = false
-        val showing = desktop?.let {
-            ViewCompat.getRootWindowInsets(it)?.isVisible(WindowInsetsCompat.Type.ime())
-        } == true
-        if (showing || systemIme) {
-            hideSystemKeyboard()
-            return
-        }
-        deck = false
-        readyIme = true
-        session.releaseKeys()
-        desktop?.let { v ->
-            v.imeEnabled = true
-            v.requestFocus()
-            v.post {
-                // 快速再次点击或离开会话时，丢弃尚未执行的弹出请求。
-                if (!v.imeEnabled || !v.isAttachedToWindow) return@post
-                imm.restartInput(v)
-                val controller = (context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, v) }
-                if (controller != null) controller.show(WindowInsetsCompat.Type.ime())
-                else imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
-            }
-        }
+        selectKeyboard(if (systemIme) KeyboardMode.HIDDEN else KeyboardMode.SYSTEM)
     }
 
     BackHandler {
         if (open && showZooms) showZooms = false
         else if (open) open = false
-        else if (systemIme) hideSystemKeyboard()
-        else if (deck) {
-            deck = false
-            session.releaseKeys()
-        } else exit()
-    }
-    LaunchedEffect(imeVisible) {
-        if (imeVisible) wasImeVisible = true
-        else if (wasImeVisible) {
-            readyIme = false
-            wasImeVisible = false
-            desktop?.imeEnabled = false
-        }
+        else if (systemIme || deckExpanded) selectKeyboard(KeyboardMode.HIDDEN)
+        else exit()
     }
     BoxWithConstraints(
         Modifier.fillMaxSize()
@@ -166,14 +121,15 @@ internal fun SessionScreen(
             dividerFraction
                 ?: foldHeight?.let { (1 - it.value / h.value).coerceIn(.27f, .65f) }
                 ?: .43f
-        val showDeck = deck && !systemIme
+        // 临时遮挡不写入偏好，只保存用户主动切换的状态。
+        val showDeck = deckExpanded && !systemIme
         val panelHeight = if (showDeck) (h * actualFraction).coerceIn(h * .26f, h * .66f) else 0.dp
         val divider = if (showDeck) 14.dp else 0.dp
         val viewW = with(density) { maxWidth.roundToPx() }
         val totalPx = with(density) { h.roundToPx() }
         val dividerPx = with(density) { divider.roundToPx() }
         val viewH = totalPx - dividerPx - with(density) { panelHeight.roundToPx() }
-        SideEffect { if ((fitting || !systemIme) && viewW > 0 && viewH > 0) stableViewport = viewW to viewH }
+        SideEffect { if ((fitting || !imeVisible) && viewW > 0 && viewH > 0) stableViewport = viewW to viewH }
         val source = if (state == LinkState.CONNECTED) resolution else null
         LaunchedEffect(h, maxWidth, state) {
             if (!started && state == LinkState.CLOSED && h > 0.dp && maxWidth > 0.dp) {
@@ -255,7 +211,7 @@ internal fun SessionScreen(
                                 note = resolutionNote,
                             ) { choice ->
                                 focusManager.clearFocus()
-                                keyboardController?.hide()
+                                if (systemIme) setKeyboardMode(KeyboardMode.HIDDEN)
                                 resolutionNote = null
                                 scope.launch {
                                     when (session.changeResolution(choice, stableViewport)) {
@@ -274,10 +230,7 @@ internal fun SessionScreen(
                                 if (showDeck) "收起自绘键盘" else "展开自绘键盘",
                                 if (showDeck) "chevrondown" else "keyboard",
                             ) {
-                                if (systemIme) hideSystemKeyboard()
-                                deck = !showDeck
-                                open = false
-                                session.releaseKeys()
+                                selectKeyboard(if (showDeck) KeyboardMode.HIDDEN else KeyboardMode.DECK)
                             }
                             MenuItem(if (systemIme) "收起系统键盘" else "弹出系统键盘", "keyboard", ::toggleSystemKeyboard)
                             MenuItem("本地缩放  ${zoomLevelLabel((zoom*100).toInt()/100f)}", "expand") {

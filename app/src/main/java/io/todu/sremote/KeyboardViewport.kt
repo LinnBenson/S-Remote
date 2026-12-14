@@ -12,3 +12,6 @@ enum class KeyboardViewport {
         }
     }
 }
+
+/** 每个窗口布局只恢复一种键盘状态。 */
+enum class KeyboardMode { DECK, SYSTEM, HIDDEN }
