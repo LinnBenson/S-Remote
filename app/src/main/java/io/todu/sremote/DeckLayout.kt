@@ -41,41 +41,39 @@ internal object DeckLayout {
 
     private fun letters(s: String) = s.map { DeckKey(it.toString(), 1.05f, it.code, letter = true) }
 
+    // 每行字母或空格两侧的权重之和相等，换屏和调整间距时保持居中。
     private val lowerRows =
         listOf(
-            listOf(key("Tab", 1.2f, 0x09)) +
+            listOf(key("Tab", 1.35f, 0x09), key("`", 1f, 0xC0, "~")) +
                 letters("QWERTYUIOP") +
                 listOf(
-                    key("[", 1f, 0xDB, "{"),
-                    key("]", 1f, 0xDD, "}"),
-                    key("退格", 1.5f, 0x08, icon = "delete"),
+                    key("\\", 1f, 0xDC, "|"),
+                    key("退格", 1.35f, 0x08, icon = "delete"),
                 ),
-            listOf(key("`", 1.35f, 0xC0, "~")) +
+            listOf(key("[", 1.35f, 0xDB, "{"), key("]", 1.35f, 0xDD, "}")) +
                 letters("ASDFGHJKL") +
                 listOf(
                     key(";", 1f, 0xBA, ":"),
-                    key("'", 1f, 0xDE, "\""),
-                    key("回车", 2f, 0x0D, icon = "cornerdownleft"),
+                    key("回车", 1.7f, 0x0D, icon = "cornerdownleft"),
                 ),
-            listOf(mod("Shift", 1.85f, 0xA0)) +
+            listOf(mod("Shift", 2.55f, 0xA0), key(",", 1.45f, 0xBC, "<")) +
                 letters("ZXCVBNM") +
                 listOf(
-                    key(",", 1f, 0xBC, "<"),
-                    key(".", 1f, 0xBE, ">"),
-                    key("/", 1f, 0xBF, "?"),
-                    key("\\", 1f, 0xDC, "|"),
-                    DeckKey("Fn", 1.4f, action = DeckAction.FN),
+                    key(".", 0.95f, 0xBE, ">"),
+                    key("'", 0.95f, 0xDE, "\""),
+                    key("/", 0.95f, 0xBF, "?"),
+                    DeckKey("Fn", 1.15f, action = DeckAction.FN),
                 ),
             listOf(
                 mod("Ctrl", 1.25f, 0xA2),
-                mod("Win", 1.1f, 0x5B),
-                mod("Alt", 1.2f, 0xA4),
+                mod("Win", 1.25f, 0x5B),
+                mod("Alt", 1.25f, 0xA4),
+                DeckKey("会话菜单", 1.25f, action = DeckAction.MENU, icon = "deck_menu"),
                 key("Space", 5.35f, 0x20),
                 key("左", 1.25f, 0x25, icon = "arrowleft"),
                 key("上", 1.25f, 0x26, icon = "arrowup"),
                 key("下", 1.25f, 0x28, icon = "arrowdown"),
                 key("右", 1.25f, 0x27, icon = "arrowright"),
-                DeckKey("会话菜单", 1.1f, action = DeckAction.MENU, icon = "deck_menu"),
             ),
             listOf(left, pad, right),
         )
@@ -147,11 +145,21 @@ internal object DeckLayout {
                 rows.lastIndex -> padHeight
                 else -> keyHeight
             }
+            // 两个前置符号键共用同一像素宽度，奇数余量留在键间，保持 A 键位置不变。
+            val pairEnd =
+                if (keys.getOrNull(2)?.letter == true && !keys[0].letter &&
+                    !keys[1].letter && keys[0].units == keys[1].units
+                ) (2 * keys[0].units * pitch).roundToInt()
+                else 0
             keys.mapIndexed { ix, key ->
                 val l = (units * pitch).roundToInt()
                 units += key.units
                 val r = if (ix == keys.lastIndex) w else (units * pitch).roundToInt() - gap
-                Cell(key, l, y, (r - l).coerceAtLeast(0), height)
+                if (pairEnd > 0 && ix < 2) {
+                    val half = pairEnd / 2
+                    val left = if (ix == 0) 0 else pairEnd - half
+                    Cell(key, left, y, (half - gap).coerceAtLeast(0), height)
+                } else Cell(key, l, y, (r - l).coerceAtLeast(0), height)
             }
         }
     }

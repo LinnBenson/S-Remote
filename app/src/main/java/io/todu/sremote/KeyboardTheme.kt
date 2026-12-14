@@ -56,7 +56,12 @@ internal enum class KeyboardTheme(
             selected -> accent
             key.letter || key.label == "Space" -> letter
             key.shifted != null -> symbol
-            key.action == DeckAction.MODIFIER || key.action == DeckAction.FN -> modifier
+            // 退格、Tab、回车和方向键与修饰键共用底色。
+            key.code == 0x08 || key.code == 0x09 || key.code == 0x0D ||
+                key.code in 0x25..0x28 ||
+                key.action == DeckAction.MODIFIER ||
+                key.action == DeckAction.FN ||
+                key.action == DeckAction.MENU -> modifier
             else -> function
         }
 }
