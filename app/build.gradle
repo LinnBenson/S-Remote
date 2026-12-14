@@ -11,8 +11,8 @@ android {
         applicationId 'io.todu.sremote'
         minSdk 26
         targetSdk 36
-        versionCode 28
-        versionName '0.2.8'
+        versionCode 30
+        versionName '0.3.0'
     }
     buildTypes {
         release {

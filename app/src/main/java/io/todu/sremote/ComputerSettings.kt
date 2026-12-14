@@ -283,7 +283,7 @@ internal fun KeyboardPreferences(
             KeyboardHaptics.entries,
         ) { updateKeyboard(keyboardSettings.copy(haptics = it)) }
         DividerLine()
-        ToggleRow("极速输入", keyboardSettings.instant, null) {
+        ToggleRow("极速输入", keyboardSettings.instant, "zap") {
             updateKeyboard(keyboardSettings.copy(instant = it))
         }
         DividerLine()

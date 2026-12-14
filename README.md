@@ -17,7 +17,7 @@ S Remote 是一款 Android 远程桌面客户端，通过 RDP 连接 Windows 电
 
 - 在首页搜索框输入名称、主机地址或端口。清空搜索框后，长按电脑卡片即可拖动排序。拖到列表边缘会自动滚动，松手后保存顺序。
 - 左滑卡片可以编辑、复制或删除电脑。复制会打开一份新配置，保留连接参数和用户名，不复制密码或各屏幕的布局记忆。
-- 编辑电脑时，点「图标与颜色」设置标识。保存后，在编辑页点「添加到手机桌面」，按系统提示固定快捷方式。部分桌面不支持此操作。
+- 编辑电脑时，点「图标与颜色」可从 18 种图标和 18 种颜色中选择并预览组合。保存后，在编辑页点「添加到手机桌面」，按系统提示固定快捷方式。部分桌面不支持此操作。
 - 点桌面快捷方式即可发起连接。未保存密码时仍需登录。快捷方式只引用本机的电脑标识，删除配置后快捷方式失效。
 
 默认不保存密码。开启「保存密码」后，密码会使用 Android Keystore 管理的密钥加密，保存在当前设备上。
@@ -107,5 +107,8 @@ sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'cmak
 
 ## 第三方许可
 
-- [FreeRDP](docs/FreeRDP-LICENSE.txt) 使用 Apache-2.0 许可。Android Java JNI 适配文件保留 [MPL-2.0](docs/MPL-2.0.txt) 许可。
-- 图标来自 [Lucide](docs/Lucide-LICENSE.txt)。
+在「设置 → 关于 S Remote → 开源许可」中可离线查看各组件的许可原文。
+
+- [FreeRDP](app/src/main/assets/licenses/FreeRDP-LICENSE.txt) 使用 Apache-2.0 许可。Android Java JNI 适配文件保留 [MPL-2.0](app/src/main/assets/licenses/MPL-2.0.txt) 许可。
+- 图标来自 [Lucide](app/src/main/assets/licenses/Lucide-LICENSE.txt)。
+- [OpenSSL](app/src/main/assets/licenses/OpenSSL.txt)、[OpenH264](app/src/main/assets/licenses/OpenH264.txt) 和 [uriparser](app/src/main/assets/licenses/uriparser.txt) 的许可随应用分发。

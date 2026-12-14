@@ -13,9 +13,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -124,13 +126,19 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
 
 @Composable
 private fun ComputerState.SettingsPages(session: RdpSession, requestMic: () -> Unit) {
-    val back: () -> Unit = {
+    var license by remember { mutableStateOf<LicenseEntry?>(null) }
+    val back: () -> Unit = back@{
+        if (screen == "licenses" && license != null) {
+            license = null
+            return@back
+        }
         screen =
             when (screen) {
                 "resolution",
                 "quality",
                 "clipboard",
                 "sound" -> "edit"
+                "licenses" -> "about"
                 "about", "keyboardTheme" -> "settings"
                 else -> "home"
             }
@@ -142,6 +150,10 @@ private fun ComputerState.SettingsPages(session: RdpSession, requestMic: () -> U
         Modifier.fillMaxSize().background(paper).safeDrawingPadding().padding(horizontal = 20.dp)
     ) {
         PageHeader(back)
+        if (screen == "licenses") {
+            LicensePage(license) { license = it }
+            return@Column
+        }
         if (screen == "home") {
             ComputerSearch()
             formError?.let { Note(it, error = true) }
@@ -185,7 +197,7 @@ private fun ComputerState.SettingsPages(session: RdpSession, requestMic: () -> U
                     updateKeyboard(keyboardSettings.copy(theme = theme))
                 }
                 "sound" -> AudioSettings(editing, { editing = it })
-                else -> AboutPage()
+                "about" -> AboutPage { screen = "licenses" }
             }
         }
     }
@@ -237,6 +249,7 @@ private fun ComputerState.PageHeader(back: () -> Unit) {
             "quality" -> "画面与性能"
             "clipboard" -> "剪贴板"
             "sound" -> "声音播放"
+            "licenses" -> "开源许可"
             else -> "关于"
         }
     Row(Modifier.fillMaxWidth().height(68.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -267,8 +280,9 @@ private fun ComputerState.PageHeader(back: () -> Unit) {
 }
 
 @Composable
-private fun ColumnScope.AboutPage() {
-    var license by remember { mutableStateOf<String?>(null) }
+private fun ColumnScope.AboutPage(onLicenses: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     Spacer(Modifier.height(46.dp))
     Box(
         Modifier.align(Alignment.CenterHorizontally)
@@ -298,13 +312,43 @@ private fun ColumnScope.AboutPage() {
     Group {
         Setting("版本", BuildConfig.VERSION_NAME, "info")
         DividerLine()
-        Setting("协议", "RDP", "monitor")
+        Setting("源码仓库", icon = "code") {
+            try {
+                uriHandler.openUri("https://github.com/LinnBenson/S-Remote")
+            } catch (_: IllegalArgumentException) {
+                android.widget.Toast.makeText(context, "无法打开仓库链接", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
         DividerLine()
-        Setting("开源许可", null, "info") {
-            license = "FreeRDP：Apache-2.0；JNI Java 适配：MPL-2.0；Lucide：ISC。许可全文随项目源代码发布。"
+        Setting("开源许可", null, "info", onLicenses)
+    }
+    Spacer(Modifier.height(14.dp))
+    OpenSourceSupport()
+}
+
+/** 独立展示开源支持方，和上方的许可入口分开。 */
+@Composable
+private fun OpenSourceSupport() {
+    Group {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_todu),
+                contentDescription = null,
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)),
+            )
+            Text(
+                "Todu.io",
+                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                color = ink,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text("开源支持", color = muted, fontSize = 13.sp)
         }
     }
-    license?.let { Note(it) }
 }
 
 @Composable
