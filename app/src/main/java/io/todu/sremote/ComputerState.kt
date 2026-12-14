@@ -5,6 +5,7 @@ import androidx.compose.runtime.*
 
 /** 仅在当前界面生命周期内保留编辑草稿和临时凭据，避免密码进入保存状态。 */
 internal class ComputerState(context: Context, resumedProfile: Computer?) {
+    val shortcuts = ComputerShortcuts(context.applicationContext)
     private val store = ComputerStore(context)
     private val passwords = PasswordStore(context)
     private val keyboardStore = KeyboardSettingsStore(context)
@@ -14,6 +15,23 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
         val updated = settings.bounded()
         keyboardStore.save(updated)
         keyboardSettings = updated
+    }
+
+    var search by mutableStateOf("")
+
+    fun closeSearch() {
+        search = ""
+    }
+
+    fun duplicate(device: Computer) {
+        // 新标识隔离密码和桌面快捷方式，不继承各个屏幕上临时调过的布局。
+        edit(device.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            name = device.name + " 副本",
+            keyboardFraction = null,
+            keyboardHeights = emptyMap(),
+            zoomByLayout = emptyMap(),
+        ))
     }
 
     var devices by mutableStateOf(store.read())
@@ -76,13 +94,19 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
         }
         passwordDraft = ""
         val i = devices.indexOfFirst { it.id == editing.id }
+        val old = devices.getOrNull(i)
         devices = if (i < 0) devices + editing else devices.toMutableList().also { it[i] = editing }
         store.save(devices)
+        if (old != null && (old.name != editing.name || old.symbol != editing.symbol || old.tint != editing.tint)) {
+            shortcuts.refresh(editing)
+        }
+        closeSearch()
         screen = "home"
     }
 
     fun removeComputer() {
         if (passwords.remove(editing.id)) {
+            shortcuts.disable(editing.id)
             devices = devices.filterNot { it.id == editing.id }
             store.save(devices)
             confirmRemove = false

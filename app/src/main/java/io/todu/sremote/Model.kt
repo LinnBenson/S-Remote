@@ -71,6 +71,9 @@ data class Computer(
     val bitmapCache: Boolean = true,
     val effects: Boolean = false,
     val initialZoom: Float = 1f,
+    val zoomByLayout: Map<KeyboardViewport, Float> = emptyMap(),
+    val symbol: ComputerSymbol = ComputerSymbol.DESKTOP,
+    val tint: ComputerTint = ComputerTint.BLUE,
     val keyboardHeights: Map<KeyboardViewport, Float> = emptyMap(),
     val keyboardFraction: Float? = null,
     val customResolution: Boolean = false,
@@ -182,6 +185,31 @@ internal fun autoDesktopSize(w: Int, h: Int): Pair<Int, Int> {
     val outW = ((sourceW * factor).roundToInt().coerceIn(320, 4096) and -2)
     val outH = (sourceH * factor).roundToInt().coerceIn(200, minOf(4096, 8_000_000 / outW))
     return outW to outH
+}
+
+/** 画面刷新和触摸共用变换结果，只有尺寸、缩放或平移变化时重新计算。 */
+internal class DesktopTransformCache {
+    private var last: DesktopTransform? = null
+    private var width = 0
+    private var height = 0
+    private var zoom = 0f
+    private var x = 0f
+    private var y = 0f
+    private var fit = false
+
+    fun get(w: Int, h: Int, srcW: Int, srcH: Int, level: Float, dx: Float, dy: Float, contain: Boolean): DesktopTransform {
+        val cached = last
+        if (cached != null && cached.srcW == srcW && cached.srcH == srcH &&
+            w == width && h == height && zoom == level && dx == x && dy == y && fit == contain
+        ) return cached
+        width = w
+        height = h
+        zoom = level
+        x = dx
+        y = dy
+        fit = contain
+        return remoteViewTransform(w, h, srcW, srcH, level, dx, dy, contain).also { last = it }
+    }
 }
 
 internal fun remoteViewTransform(

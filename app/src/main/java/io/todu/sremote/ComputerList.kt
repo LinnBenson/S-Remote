@@ -26,14 +26,14 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val monitorBackground = Brush.linearGradient(listOf(Color(0xff548aff), blue))
+internal fun Computer.matches(query: String) = name.contains(query, ignoreCase = true) ||
+    host.contains(query, ignoreCase = true) || port.toString().contains(query)
 
 /** 名称已经包含地址时，第二行改为连接信息，保留区分同一主机不同端口的能力。 */
 internal fun Computer.connectionSummary(): String {
@@ -50,9 +50,13 @@ internal fun ComputerList(
     edit: (Computer) -> Unit,
     selectComputer: (Computer) -> Unit,
     saveOrder: (List<Computer>) -> Unit,
+    copyDevice: (Computer) -> Unit,
+    deleteDevice: (Computer) -> Unit,
+    filtered: Boolean,
 ) {
     if (devices.isEmpty()) {
-        Group { Setting("添加电脑", icon = "plus") { edit(Computer()) } }
+        if (filtered) Note("没有匹配的电脑")
+        else Group { Setting("添加电脑", icon = "plus") { edit(Computer()) } }
         return
     }
     val grid = rememberLazyGridState()
@@ -61,6 +65,7 @@ internal fun ComputerList(
     val currentDevices by rememberUpdatedState(devices)
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var drag by remember { mutableStateOf<ComputerDrag?>(null) }
+    var revealed by remember(devices) { mutableStateOf<String?>(null) }
     val active = drag
     LaunchedEffect(active, active?.released) {
         if (active == null) return@LaunchedEffect
@@ -77,11 +82,11 @@ internal fun ComputerList(
     }
 
     // 在网格外层接管长按，卡片滚出屏幕或被复用时也不会中断手势。
-    val input = Modifier.pointerInput(viewport, grid, density) {
+    val input = Modifier.pointerInput(viewport, grid, density, filtered, revealed) {
         try {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                if (drag != null || grid.isScrollInProgress) return@awaitEachGesture
+                if (filtered || revealed != null || drag != null || grid.isScrollInProgress) return@awaitEachGesture
                 val list = currentDevices
                 val info = grid.layoutInfo
                 val point = down.position - Offset(0f, info.beforeContentPadding.toFloat())
@@ -118,7 +123,24 @@ internal fun ComputerList(
                 } else Modifier.animateItem(
                     fadeInSpec = null, placementSpec = tween(165), fadeOutSpec = null
                 )
-                ComputerCard(device, { selectComputer(device) }, { edit(device) }, placement)
+                ComputerSwipe(
+                    modifier = placement,
+                    open = revealed == device.id,
+                    reveal = { revealed = if (it) device.id else null },
+                    edit = { edit(device) },
+                    copy = { copyDevice(device) },
+                    delete = {
+                        revealed = null
+                        deleteDevice(device)
+                    },
+                ) { modifier ->
+                    ComputerCard(
+                        device,
+                        { if (revealed != null) revealed = null else selectComputer(device) },
+                        { edit(device) },
+                        modifier,
+                    )
+                }
             }
         }
         if (active != null) {
@@ -149,12 +171,7 @@ private fun ComputerCard(
                 .heightIn(min = 82.dp).padding(start = 14.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier.size(44.dp).background(monitorBackground, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                SIcon("monitor", color = Color.White, size = 24)
-            }
+            ComputerBadge(device)
             Column(
                 Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),

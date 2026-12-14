@@ -146,12 +146,12 @@ internal fun Setting(
 }
 
 @Composable
-internal fun DpSetting(label: String, value: Int, range: IntRange, commit: (Int) -> Unit) {
+internal fun SliderSetting(label: String, value: Int, range: IntRange, unit: String = " dp", commit: (Int) -> Unit) {
     var draft by remember(value) { mutableIntStateOf(value) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), fontSize = 14.sp, color = ink)
-            Text("$draft dp", fontSize = 13.sp, color = muted)
+            Text("$draft$unit", fontSize = 13.sp, color = muted)
         }
         Slider(
             value = draft.toFloat(),

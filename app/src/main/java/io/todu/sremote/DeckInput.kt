@@ -17,6 +17,7 @@ internal class DeckInput(
     private val doubleTapMs: Long,
     private val output: Output,
     private val holdMs: Long = 500,
+    private val instant: Boolean = false,
 ) {
     interface Output {
         fun key(vk: Int, down: Boolean)
@@ -70,6 +71,7 @@ internal class DeckInput(
         val downAt: Long,
         val modifiers: List<Finger>,
         val zoneRight: Boolean?,
+        val feedbackOnDown: Boolean,
         var last: Point = start,
         var previous: Point = start,
         var moved: Boolean = false,
@@ -89,6 +91,9 @@ internal class DeckInput(
 
     private val active = linkedMapOf<Long, Finger>()
     private val cycle = mutableListOf<Finger>()
+    // 选中状态仅保存在本地，等目标键确定后一起发出，避免远端残留按下状态。
+    private val latched = linkedSetOf<DeckKey>()
+    private var repeatCount = 0
     private val heldModifiers = linkedSetOf<Int>()
     private var mode = Mode.CANDIDATE
     private var pending: Tap? = null
@@ -110,7 +115,13 @@ internal class DeckInput(
     }
 
     fun down(p: Point, key: DeckKey?, now: Long, zoneRight: Boolean? = null) {
+        // 先反馈再处理可能涉及远端发送的旧点击。双指手势的第二指不重复振动。
+        val feedbackOnDown = key != null && key.action != DeckAction.PAD &&
+            key.action != DeckAction.GAP && (active.isEmpty() ||
+                (key.action in CHORD_KEYS && active.values.any { it.key?.action == DeckAction.MODIFIER }))
+        if (feedbackOnDown) output.keyFeedback()
         if (active.isEmpty()) {
+            repeatCount = 0
             cycle.clear()
             mode = Mode.CANDIDATE
             wheel = 0f
@@ -139,15 +150,14 @@ internal class DeckInput(
                     t
                 else null
             if (armed != t) emit(t)
-            // 修饰键可能一直按住等待组合键，松手后再判断是否单独长按。
-            holdAt = if (key != null && key.action != DeckAction.MODIFIER) now + holdMs else null
+            holdAt = if (key != null && (key.action != DeckAction.MODIFIER || key.canLatch())) now + holdMs else null
         } else {
             // 第二根手指按下后，转入组合键、滚动或右键判断。
             flushArmed()
             holdAt = null
         }
         val mods = active.values.filter { it.key?.action == DeckAction.MODIFIER && !it.moved }
-        val f = Finger(p, key, now, mods, zoneRight)
+        val f = Finger(p, key, now, mods, zoneRight, feedbackOnDown)
         active[p.id] = f
         if (key?.action == DeckAction.MODIFIER && (mode == Mode.CANDIDATE || mode == Mode.KEYS)) {
             // 后按下的修饰键也要应用到仍在按住且尚未发送的按键。
@@ -186,6 +196,7 @@ internal class DeckInput(
 
     fun motion(points: List<Point>) {
         if (mode == Mode.KEYS || mode == Mode.LONG_PRESS) return
+        val previousMode = mode
         for (finger in active.values) finger.previous = finger.last
         points.forEach { p ->
             val f = active[p.id] ?: return@forEach
@@ -220,7 +231,7 @@ internal class DeckInput(
         } else if (mode == Mode.MOVE && cycle.size == 1) {
             move(first.last.x - first.previous.x, first.last.y - first.previous.y)
         }
-        updateHighlight()
+        if (previousMode != mode) updateHighlight()
     }
 
     private fun setScrollBaseline(): Center? {
@@ -277,6 +288,9 @@ internal class DeckInput(
         if (mode == Mode.CANDIDATE && cycle.size == 1) {
             when {
                 f.moved -> flushArmed()
+                f.key?.canLatch() == true && now - f.downAt >= holdMs -> {
+                    if (!latched.add(f.key)) latched.remove(f.key)
+                }
                 f.key != null && now - f.downAt >= holdMs -> handleHold(f.key, now, false)
                 else -> solo(f, now)
             }
@@ -288,7 +302,7 @@ internal class DeckInput(
                         releases.max() - releases.min() <= PAIR_UP_MS &&
                         now - cycle.first().downAt <= PAIR_HOLD_MS
                 ) {
-                    confirmedPadTap(true)
+                    if (cycle.any { it.feedbackOnDown }) click(true) else confirmedPadTap(true)
                 } else commitLifted()
             }
         } else if (mode == Mode.CANDIDATE || mode == Mode.KEYS) {
@@ -306,7 +320,7 @@ internal class DeckInput(
         armed = null
         if (prior != null) {
             emit(prior)
-            tap(f.key)
+            tap(f.key, feedback = !f.feedbackOnDown)
             return
         }
         when (f.key?.action) {
@@ -319,11 +333,13 @@ internal class DeckInput(
             }
             DeckAction.GAP -> rememberPointerClick(f, now)
             DeckAction.FN,
-            DeckAction.MENU -> tap(f.key)
+            DeckAction.MENU -> tap(f.key, feedback = !f.feedbackOnDown)
             else -> {
-                // 原地轻触立即反馈，等确定不会转为拖动后再发送按键。
-                // 发送时不再重复振动。
-                if (f.key != null) output.keyFeedback()
+                if (instant || latched.isNotEmpty()) {
+                    tap(f.key, feedback = false)
+                    return
+                }
+                // 键帽落指时已振动，只暂存远端按键，保留二次按压拖动。
                 pending = Tap(f.key, f.start, now + minOf(doubleTapMs, KEY_RETAP_MS), f.key != null)
             }
         }
@@ -346,7 +362,8 @@ internal class DeckInput(
             holdAt = null
             val f = active.values.singleOrNull()
             if (f?.key != null && !f.moved && (mode == Mode.CANDIDATE || mode == Mode.REPEAT)) {
-                handleHold(f.key, now, true)
+                // 长按修饰键后仍允许另一指直接组合，单独松手才保留一次选择。
+                if (f.key.canLatch()) output.keyFeedback() else handleHold(f.key, now, true)
                 updateHighlight()
             }
         }
@@ -356,10 +373,14 @@ internal class DeckInput(
     private fun handleHold(key: DeckKey, now: Long, stillDown: Boolean) {
         if (key.code == 0x08 || key.code in 0x25..0x28) {
             flushArmed()
-            val first = mode != Mode.REPEAT
             mode = Mode.REPEAT
-            tap(key, feedback = first)
-            if (stillDown) holdAt = now + REPEAT_MS
+            tap(key, feedback = false)
+            if (stillDown) {
+                val interval = if (key.code == 0x08) (REPEAT_MS - repeatCount * 2L).coerceAtLeast(30L)
+                    else REPEAT_MS
+                repeatCount = (repeatCount + 1).coerceAtMost(18)
+                holdAt = now + interval
+            }
         } else {
             armed = null
             mode = Mode.LONG_PRESS
@@ -378,6 +399,7 @@ internal class DeckInput(
         emit(p)
         flushArmed()
         tap(key)
+        updateHighlight()
     }
 
     fun cancel() {
@@ -386,6 +408,7 @@ internal class DeckInput(
         pending = null
         armed = null
         holdAt = null
+        latched.clear()
         active.clear()
         cycle.clear()
         mode = Mode.CANDIDATE
@@ -411,7 +434,7 @@ internal class DeckInput(
         when (k.action) {
             DeckAction.MODIFIER -> {
                 if (heldModifiers.remove(k.code)) output.key(k.code, false)
-                else if (!f.used && active.values.none { f in it.modifiers }) tap(k)
+                else if (!f.used && active.values.none { f in it.modifiers }) tap(k, feedback = !f.feedbackOnDown)
             }
             DeckAction.KEY -> {
                 val supplied =
@@ -428,14 +451,14 @@ internal class DeckInput(
                     if (heldModifiers.add(vk)) output.key(vk, true)
                     if (active[m.start.id] !== m) temporary.add(vk)
                 }
-                tap(k)
+                tap(k, feedback = !f.feedbackOnDown)
                 temporary.asReversed().forEach {
                     if (heldModifiers.remove(it)) output.key(it, false)
                 }
             }
             DeckAction.PAD,
             DeckAction.GAP -> Unit
-            else -> tap(k)
+            else -> tap(k, feedback = !f.feedbackOnDown)
         }
         f.used = true
     }
@@ -449,7 +472,7 @@ internal class DeckInput(
         dragOwner = f.start.id
         dragRight = right
         if (!right) {
-            output.keyFeedback()
+            if (!f.feedbackOnDown) output.keyFeedback()
             output.highlightSelection(true)
         }
     }
@@ -483,19 +506,29 @@ internal class DeckInput(
             DeckAction.KEY,
             DeckAction.MODIFIER -> {
                 if (feedback) output.keyFeedback()
-                output.key(k.code, true)
-                output.key(k.code, false)
+                if (latched.remove(k)) return
+                if (latched.isEmpty()) {
+                    output.key(k.code, true)
+                    output.key(k.code, false)
+                } else {
+                    val modifiers = latched.filterNot { it.code in heldModifiers }
+                    latched.clear()
+                    modifiers.forEach { output.key(it.code, true) }
+                    output.key(k.code, true)
+                    output.key(k.code, false)
+                    modifiers.asReversed().forEach { output.key(it.code, false) }
+                }
             }
             DeckAction.PAD ->
                 if (feedback) confirmedPadTap(k.mouseButton == true)
                 else click(k.mouseButton == true)
             DeckAction.GAP -> if (feedback) confirmedPadTap(false) else click(false)
             DeckAction.FN -> {
-                output.keyFeedback()
+                if (feedback) output.keyFeedback()
                 output.fn()
             }
             DeckAction.MENU -> {
-                output.keyFeedback()
+                if (feedback) output.keyFeedback()
                 output.toggleMenu()
             }
         }
@@ -516,11 +549,13 @@ internal class DeckInput(
     }
 
     private fun updateHighlight() {
-        output.highlight(
-            if (mode == Mode.CANDIDATE || mode == Mode.KEYS || mode == Mode.REPEAT)
-                active.values.filterNot { it.moved }.mapNotNull { it.key }.toSet()
-            else emptySet()
-        )
+        val visible = if (mode == Mode.CANDIDATE || mode == Mode.KEYS || mode == Mode.REPEAT) {
+            buildSet {
+                addAll(latched)
+                for (finger in active.values) if (!finger.moved) finger.key?.let { add(it) }
+            }
+        } else latched.toSet()
+        output.highlight(visible)
         output.highlightPadButton(
             when (mode) {
                 Mode.CANDIDATE -> active.values.singleOrNull()?.zoneRight
@@ -532,9 +567,9 @@ internal class DeckInput(
 
     private companion object {
         // 字母只短暂等待同键拖动，空白区保留更宽松的二次按压窗口。
-        const val KEY_RETAP_MS = 140L
+        const val KEY_RETAP_MS = 80L
         const val REPEAT_MS = 65L
-        const val POINTER_RETAP_MS = 480L
+        const val POINTER_RETAP_MS = 300L
         const val PAIR_DOWN_MS = 105L
         const val PAIR_UP_MS = 110L
         const val PAIR_HOLD_MS = 325L
@@ -545,3 +580,5 @@ internal class DeckInput(
 
 private fun DeckKey.isTapDragArea() =
     action == DeckAction.GAP || action == DeckAction.PAD && mouseButton == null
+
+private fun DeckKey.canLatch() = action == DeckAction.MODIFIER && code in 0xA0..0xA5

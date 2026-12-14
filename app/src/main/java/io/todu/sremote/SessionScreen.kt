@@ -36,6 +36,7 @@ internal fun SessionScreen(
     keyboardFraction: Float?,
     initialFn: Boolean,
     keyboardSettings: KeyboardSettings,
+    saveZoom: (Float) -> Unit,
     saveKeyboardFraction: (Float) -> Unit,
     saveKeyboardFn: (Boolean) -> Unit,
     saveLiveResolution: (LiveResolution) -> Unit,
@@ -86,7 +87,8 @@ internal fun SessionScreen(
     LaunchedEffect(layout, inputEpoch, desktop) {
         desktop?.resetInput()
     }
-    var zoom by remember(initialZoom, fitting) { mutableFloatStateOf(if (fitting) 1f else initialZoom) }
+    var zoom by remember(layout) { mutableFloatStateOf(initialZoom) }
+    LaunchedEffect(layout, desktop) { desktop?.resetZoom(zoom) }
     var started by remember { mutableStateOf(false) }
     var originY by remember { mutableFloatStateOf(0f) }
     var readyIme by remember { mutableStateOf(false) }
@@ -173,7 +175,11 @@ internal fun SessionScreen(
                     update = { v ->
                         v.session = session
                         v.relativeMode = mouse
-                        v.onZoom = { zoom = it }
+                        v.keepScreenOn = keyboardSettings.keepAwake && visible && state == LinkState.CONNECTED
+                        v.onZoom = {
+                            zoom = it
+                            saveZoom(it)
+                        }
                         v.showEntireAtBase = fitting || (!showDeck && autoResize)
                         v.postInvalidateOnAnimation()
                     },
@@ -196,6 +202,7 @@ internal fun SessionScreen(
                             ZoomChoices(zoom, { showZooms = false }) { level ->
                                 zoom = level
                                 desktop?.resetZoom(level)
+                                saveZoom(level)
                                 showZooms = false
                                 open = false
                             }

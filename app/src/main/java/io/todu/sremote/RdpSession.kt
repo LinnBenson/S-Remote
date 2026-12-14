@@ -58,7 +58,7 @@ enum class LinkState {
 
 /** 管理单个原生连接，屏幕尺寸变化和界面重组时复用当前会话。 */
 class RdpSession(app: Application) :
-    AndroidViewModel(app), LibFreeRDP.EventListener, LibFreeRDP.UIEventListener {
+    AndroidViewModel(app), LibFreeRDP.UIEventListener {
     private val appContext = app.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(LinkState.CLOSED)
@@ -339,7 +339,6 @@ class RdpSession(app: Application) :
             return
         }
         instance = handle
-        LibFreeRDP.setEventListener(this)
         LibFreeRDP.register(handle, this)
         if (!runCatching { LibFreeRDP.connect(handle) }.getOrDefault(false)) {
             error.value = "无法启动远程连接。"
@@ -418,6 +417,8 @@ class RdpSession(app: Application) :
             scheduler.resetLocked()
         }
         _remoteResolution.value = null
+        remotePointer = RemotePointer(null)
+        beginDraw()
         repaint()
         _state.value = if (closed) LinkState.CLOSED else LinkState.FAILED
     }
@@ -622,7 +623,11 @@ class RdpSession(app: Application) :
                 if (changed) timing.firstFrame()
                 changed && scheduler.changedLocked(left, top, right, bottom)
             }
-        if (reconnectingHandle == id) main.post { resumeInput(id, onlyAfterReconnect = true) }
+        if (reconnectingHandle == id) {
+            // 重连首帧可能被拆成许多更新块，只需通知主线程一次。
+            reconnectingHandle = 0
+            main.post { resumeInput(id, onlyAfterReconnect = true) }
+        }
         // 同一显示帧内可能收到大量小块更新，只唤醒一次界面。
         if (drawNow && visible && graphicsPending.compareAndSet(false, true)) repaint()
     }
@@ -668,11 +673,14 @@ class RdpSession(app: Application) :
     }
 
     override fun OnPointerSetNull() {
+        if (remotePointer.hidden) return
         remotePointer = RemotePointer(null, hidden = true)
         repaint()
     }
 
     override fun OnPointerSetDefault() {
+        val current = remotePointer
+        if (current.bitmap == null && !current.hidden) return
         remotePointer = RemotePointer(null)
         repaint()
     }

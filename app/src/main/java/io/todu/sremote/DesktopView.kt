@@ -66,10 +66,27 @@ class DesktopView(context: Context) : View(context) {
         ScaleGestureDetector(
             context,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                private var changed = false
+
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    changed = false
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    if (!changed) return
+                    val frame = session?.frame ?: return
+                    val scale = maxOf(width.toFloat() / frame.width, height.toFloat() / frame.height)
+                    zoom = snapZoom(zoom, scale)
+                    if (zoom == 1f) resetZoom(1f) else invalidate()
+                    // 缩放途中只重绘桌面，结束后再同步菜单和持久化设置。
+                    onZoom?.invoke(zoom)
+                }
+
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
                     if (abs(detector.scaleFactor - 1f) > .005f) {
+                        changed = true
                         zoom = (zoom * detector.scaleFactor).coerceIn(1f, 4f)
-                        onZoom?.invoke(zoom)
                         invalidate()
                     }
                     return true
@@ -84,10 +101,12 @@ class DesktopView(context: Context) : View(context) {
         contentDescription = "远程桌面画面"
     }
 
+    private val transforms = DesktopTransformCache()
+
     private fun geometry(): DesktopTransform? {
         val f = session?.frame ?: return null
         if (width <= 0 || height <= 0) return null
-        return remoteViewTransform(
+        return transforms.get(
             width,
             height,
             f.width,
@@ -118,19 +137,11 @@ class DesktopView(context: Context) : View(context) {
             if (!fitting && s.pointerFollowsViewport && cursor != lastCursor) {
                 val offset =
                     g.panToReveal(cursor.first, cursor.second, width, height, slop.toFloat())
-                val updated =
-                    DesktopTransform.cover(
-                        width,
-                        height,
-                        f.width,
-                        f.height,
-                        zoom,
-                        offset.first,
-                        offset.second,
-                    )
-                panX = offset.first
-                panY = offset.second
-                g = updated
+                if (panX != offset.first || panY != offset.second) {
+                    panX = offset.first
+                    panY = offset.second
+                    g = geometry() ?: return
+                }
             }
             lastCursor = cursor
             s.scheduler.displayedFrame(f)?.let { visible ->
@@ -451,5 +462,15 @@ class DesktopView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         resetInput()
         super.onDetachedFromWindow()
+    }
+}
+
+/** 以铺满倍率为基准，原始比例指远端一个像素对应本地一个像素。 */
+internal fun snapZoom(value: Float, coverScale: Float): Float {
+    val native = 1f / coverScale
+    return when {
+        value <= 1.04f -> 1f
+        native in 1f..4f && abs(value - native) <= native * .04f -> native
+        else -> value
     }
 }

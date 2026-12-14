@@ -15,16 +15,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun SRemote(session: RdpSession, fold: android.graphics.Rect?, requestMic: () -> Unit) {
+internal fun SRemote(
+    session: RdpSession,
+    fold: android.graphics.Rect?,
+    shortcut: String?,
+    consumeShortcut: () -> Unit,
+    requestMic: () -> Unit,
+) {
     val context = LocalContext.current
 
     val state = remember(session) { ComputerState(context, session.retainedProfile()) }
+    LaunchedEffect(shortcut) {
+        val id = shortcut ?: return@LaunchedEffect
+        consumeShortcut()
+        val device = state.devices.firstOrNull { it.id == id }
+        val message = when {
+            device == null -> "这台电脑的配置已删除"
+            state.screen == "session" && state.candidate?.id == id -> null
+            state.screen == "session" -> "请先断开当前连接"
+            state.screen != "home" || state.confirmRemove || state.candidate != null -> "请先返回电脑列表"
+            else -> {
+                state.selectComputer(device)
+                null
+            }
+        }
+        if (message != null) android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
     if (state.screen == "session") state.ActiveSession(session, fold)
     else state.SettingsPages(session, requestMic)
     state.Dialogs(session)
@@ -43,12 +69,16 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
     SessionScreen(
         session,
         fold,
-        candidate?.initialZoom ?: 1f,
+        device?.zoomByLayout?.get(layout)
+            ?: if (device?.adaptiveFill == AdaptiveFill.OFF) device.initialZoom else 1f,
         candidate?.adaptiveFill ?: AdaptiveFill.OFF,
         layout,
         device?.keyboardHeights?.get(layout) ?: device?.keyboardFraction,
         initialFn = candidate?.keyboardFn ?: false,
         keyboardSettings = keyboardSettings,
+        saveZoom = { value ->
+            storeSessionPreference { it.copy(zoomByLayout = it.zoomByLayout + (layout to value)) }
+        },
         saveKeyboardFraction = { fraction ->
             storeSessionPreference {
                 it.copy(keyboardHeights = it.keyboardHeights + (layout to fraction))
@@ -107,7 +137,20 @@ private fun ComputerState.SettingsPages(session: RdpSession, requestMic: () -> U
     ) {
         PageHeader(back)
         if (screen == "home") {
-            ComputerList(devices, ::edit, ::selectComputer, ::saveOrder)
+            ComputerSearch()
+            formError?.let { Note(it, error = true) }
+            val query = search.trim()
+            val results = remember(devices, query) {
+                if (query.isEmpty()) devices else devices.filter { it.matches(query) }
+            }
+            ComputerList(
+                results, ::edit, ::selectComputer, ::saveOrder, ::duplicate,
+                {
+                    editing = it
+                    confirmRemove = true
+                },
+                filtered = query.isNotEmpty(),
+            )
             return@Column
         }
         if (screen == "edit") formError?.let { Note(it, error = true) }
@@ -140,6 +183,40 @@ private fun ComputerState.SettingsPages(session: RdpSession, requestMic: () -> U
             }
         }
     }
+}
+
+@Composable
+private fun ComputerState.ComputerSearch() {
+    val focus = LocalFocusManager.current
+    BackHandler(enabled = search.isNotEmpty()) {
+        closeSearch()
+        focus.clearFocus()
+    }
+    OutlinedTextField(
+        value = search,
+        onValueChange = { search = it },
+        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        shape = RoundedCornerShape(18.dp),
+        placeholder = { Text("搜索名称、地址或端口", fontSize = 15.sp) },
+        leadingIcon = { SIcon("search", "搜索电脑") },
+        trailingIcon = if (search.isEmpty()) null else {
+            { IconButton(onClick = ::closeSearch) { SIcon("x", "清空搜索", size = 17) } }
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = Color.White,
+            unfocusedContainerColor = Color.White,
+            focusedBorderColor = blue,
+            unfocusedBorderColor = Color.Transparent,
+            focusedTextColor = ink,
+            unfocusedTextColor = ink,
+            focusedPlaceholderColor = muted,
+            unfocusedPlaceholderColor = muted,
+            cursorColor = blue,
+        ),
+    )
 }
 
 @Composable

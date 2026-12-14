@@ -26,7 +26,6 @@ import java.util.regex.Pattern;
 public class LibFreeRDP
 {
 	private static final String TAG = "LibFreeRDP";
-	private static volatile EventListener listener;
 	private static final ConcurrentHashMap<Long, UIEventListener> listeners = new ConcurrentHashMap<>();
 	public static void register(long inst, UIEventListener target) { listeners.put(inst, target); }
 	public static void unregister(long inst) { listeners.remove(inst); }
@@ -190,11 +189,6 @@ public class LibFreeRDP
 
 	private static native String freerdp_get_last_error_string(long inst);
 
-	public static void setEventListener(EventListener l)
-	{
-		listener = l;
-	}
-
 	public static long newInstance(Context context)
 	{
 		return freerdp_new(context);
@@ -320,6 +314,7 @@ public class LibFreeRDP
 
 	private static void OnConnectionSuccess(long inst)
 	{
+		EventListener listener = listeners.get(inst);
 		if (listener != null)
 			listener.OnConnectionSuccess(inst);
 		synchronized (mInstanceState)
@@ -331,6 +326,7 @@ public class LibFreeRDP
 
 	private static void OnConnectionFailure(long inst)
 	{
+		EventListener listener = listeners.get(inst);
 		if (listener != null)
 			listener.OnConnectionFailure(inst);
 		synchronized (mInstanceState)
@@ -342,18 +338,21 @@ public class LibFreeRDP
 
 	private static void OnPreConnect(long inst)
 	{
+		EventListener listener = listeners.get(inst);
 		if (listener != null)
 			listener.OnPreConnect(inst);
 	}
 
 	private static void OnDisconnecting(long inst)
 	{
+		EventListener listener = listeners.get(inst);
 		if (listener != null)
 			listener.OnDisconnecting(inst);
 	}
 
 	private static void OnDisconnected(long inst)
 	{
+		EventListener listener = listeners.get(inst);
 		if (listener != null)
 			listener.OnDisconnected(inst);
 		synchronized (mInstanceState)
@@ -579,7 +578,7 @@ public class LibFreeRDP
 		void OnDisconnected(long instance);
 	}
 
-	public interface UIEventListener
+	public interface UIEventListener extends EventListener
 	{
 		void OnSettingsChanged(int width, int height, int bpp);
 

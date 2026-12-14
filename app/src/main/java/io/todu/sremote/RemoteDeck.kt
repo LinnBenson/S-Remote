@@ -3,7 +3,6 @@ package io.todu.sremote
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,6 +62,7 @@ internal fun RemoteDeck(
     settings: KeyboardSettings = KeyboardSettings(),
     menuOpen: Boolean = false,
 ) {
+    val haptics by rememberUpdatedState(settings.haptics)
     val currentOutput by rememberUpdatedState(output)
     val rows = remember(fn) { DeckLayout.rows(fn) }
     val keys = remember(rows) { rows.flatten() }
@@ -75,14 +75,14 @@ internal fun RemoteDeck(
     val config = LocalViewConfiguration.current
     val doubleTap = config.doubleTapTimeoutMillis
     val hold = config.longPressTimeoutMillis
-    val wheelStep = with(density) { 12.dp.toPx() }
+    val wheelStep = with(density) { 12.dp.toPx() * 100f / settings.scrollSpeed }
     val inset = with(density) { settings.spacingDp.dp.roundToPx() }
     val maxKeyHeightPx = with(density) { settings.maxKeyHeightDp.dp.roundToPx() }
 
     val geometry = remember(inset, maxKeyHeightPx) { DeckLayout.Geometry(inset, maxKeyHeightPx) }
     val acceleration = remember(density.density) { PointerAcceleration(density.density) }
     val router =
-        remember(config.touchSlop, wheelStep, doubleTap, hold, hapticView, acceleration) {
+        remember(config.touchSlop, wheelStep, doubleTap, hold, hapticView, acceleration, settings.instant, settings.pointerSpeed) {
             DeckInput(
                 config.touchSlop,
                 wheelStep,
@@ -93,7 +93,8 @@ internal fun RemoteDeck(
                     override fun relative(dx: Float, dy: Float) {
                         // 框选保持一比一移动，避免拖动终点越过目标。
                         val gain = if (selectionHeld) 1f else acceleration.gain(dx, dy)
-                        currentOutput.relative(dx * gain, dy * gain)
+                        val scale = gain * settings.pointerSpeed / 100f
+                        currentOutput.relative(dx * scale, dy * scale)
                     }
 
                     override fun button(right: Boolean, down: Boolean) =
@@ -114,7 +115,8 @@ internal fun RemoteDeck(
                     override fun toggleMenu() = currentOutput.toggleMenu()
 
                     override fun keyFeedback() {
-                        hapticView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        val effect = haptics.effect ?: return
+                        hapticView.performHapticFeedback(effect)
                         currentOutput.keyFeedback()
                     }
 
@@ -127,6 +129,7 @@ internal fun RemoteDeck(
                     }
                 },
                 hold,
+                instant = settings.instant,
             )
         }
 

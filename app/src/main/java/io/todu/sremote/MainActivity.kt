@@ -1,6 +1,7 @@
 package io.todu.sremote
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,11 +20,19 @@ import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     private val session by viewModels<RdpSession>()
+    private var shortcut by mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        shortcut = ComputerShortcuts.target(intent)
+    }
+
     private val permission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) shortcut = ComputerShortcuts.target(intent)
         // 隐藏最近任务中的远程桌面缩略图，保留用户主动截图的能力。
         if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         enableEdgeToEdge()
@@ -49,7 +58,7 @@ class MainActivity : ComponentActivity() {
                         background = paper,
                     )
             ) {
-                SRemote(session, fold) {
+                SRemote(session, fold, shortcut, { shortcut = null }) {
                     if (
                         checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
                             PackageManager.PERMISSION_GRANTED

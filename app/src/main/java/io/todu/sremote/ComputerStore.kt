@@ -15,6 +15,13 @@ class ComputerStore(context: Context) {
         prefs.edit().putString("list", a.toString()).apply()
     }
     private fun encode(c: Computer) = JSONObject().apply {
+        put("symbol", c.symbol.name)
+        put("tint", c.tint.name)
+        if (c.zoomByLayout.isNotEmpty()) {
+            put("zooms", JSONObject().apply {
+                c.zoomByLayout.forEach { (layout, zoom) -> put(layout.name, zoom.toDouble()) }
+            })
+        }
         if (c.keyboardHeights.isNotEmpty()) {
             put("keyboardHeights", JSONObject().apply {
                 c.keyboardHeights.forEach { (layout, height) -> put(layout.name, height.toDouble()) }
@@ -35,6 +42,15 @@ class ComputerStore(context: Context) {
         clipboard=ClipboardMode.valueOf(o.optString("clipboard","OFF")), audio=AudioMode.valueOf(o.optString("audio","OFF")),
         mic=o.optBoolean("mic"), network=Network.valueOf(o.optString("network","AUTO")), bitmapCache=o.optBoolean("cache",true),
         effects=o.optBoolean("effects"), initialZoom=o.optDouble("zoom",1.0).toFloat(),
+        symbol = ComputerSymbol.entries.firstOrNull { it.name == o.optString("symbol") } ?: ComputerSymbol.DESKTOP,
+        tint = ComputerTint.entries.firstOrNull { it.name == o.optString("tint") } ?: ComputerTint.BLUE,
+        zoomByLayout = buildMap {
+            val zooms = o.optJSONObject("zooms") ?: return@buildMap
+            for (layout in KeyboardViewport.entries) {
+                val value = zooms.optDouble(layout.name).toFloat()
+                if (value in 1f..4f) put(layout, value)
+            }
+        },
         keyboardHeights = buildMap {
             val heights = o.optJSONObject("keyboardHeights") ?: return@buildMap
             for (layout in KeyboardViewport.entries) {

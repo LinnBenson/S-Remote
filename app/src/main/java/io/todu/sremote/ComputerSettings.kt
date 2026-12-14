@@ -29,7 +29,11 @@ internal fun ComputerState.ComputerForm(requestMic: () -> Unit) {
             }
         }
     }
-    if (devices.any { it.id == editing.id }) {
+    devices.firstOrNull { it.id == editing.id }?.let { saved ->
+        Spacer(Modifier.height(16.dp))
+        Group {
+            Setting("添加到手机桌面", icon = "plus") { shortcuts.pin(saved) }
+        }
         Spacer(Modifier.height(20.dp))
         TextButton(onClick = { confirmRemove = true }, modifier = Modifier.fillMaxWidth()) {
             Text("删除电脑", color = Color(0xffad342d))
@@ -41,6 +45,8 @@ internal fun ComputerState.ComputerForm(requestMic: () -> Unit) {
 private fun ComputerState.ConnectionFields() {
     GroupName("电脑")
     Group {
+        AppearanceRow(editing) { editing = it }
+        DividerLine()
         Field("名称", editing.name) { editing = editing.copy(name = it) }
         DividerLine()
         Row(Modifier.fillMaxWidth()) {
@@ -103,7 +109,7 @@ private fun ComputerState.DesktopOptions(requestMic: () -> Unit) {
                 zoomLevels.map(::zoomLevelLabel),
                 zoomLevels,
             ) {
-                editing = editing.copy(initialZoom = it)
+                editing = editing.copy(initialZoom = it, zoomByLayout = emptyMap())
             }
             DividerLine()
         }
@@ -269,12 +275,40 @@ internal fun KeyboardPreferences(
     Group {
         Setting("键盘主题", keyboardSettings.theme.title, "keyboard", chooseTheme)
         DividerLine()
-        DpSetting("按键最大高度", keyboardSettings.maxKeyHeightDp, KeyboardSettings.keyHeightRange) {
+        Choice(
+            "按键振动",
+            keyboardSettings.haptics.title,
+            "sliders",
+            KeyboardHaptics.entries.map { it.title },
+            KeyboardHaptics.entries,
+        ) { updateKeyboard(keyboardSettings.copy(haptics = it)) }
+        DividerLine()
+        ToggleRow("极速输入", keyboardSettings.instant, null) {
+            updateKeyboard(keyboardSettings.copy(instant = it))
+        }
+        DividerLine()
+        SliderSetting("按键最大高度", keyboardSettings.maxKeyHeightDp, KeyboardSettings.keyHeightRange) {
             updateKeyboard(keyboardSettings.copy(maxKeyHeightDp = it))
         }
         DividerLine()
-        DpSetting("按键间距", keyboardSettings.spacingDp, KeyboardSettings.spacingRange) {
+        SliderSetting("按键间距", keyboardSettings.spacingDp, KeyboardSettings.spacingRange) {
             updateKeyboard(keyboardSettings.copy(spacingDp = it))
+        }
+    }
+    GroupName("触控板速度")
+    Group {
+        SliderSetting("指针", keyboardSettings.pointerSpeed, KeyboardSettings.speedRange, "%") {
+            updateKeyboard(keyboardSettings.copy(pointerSpeed = it))
+        }
+        DividerLine()
+        SliderSetting("滚动", keyboardSettings.scrollSpeed, KeyboardSettings.speedRange, "%") {
+            updateKeyboard(keyboardSettings.copy(scrollSpeed = it))
+        }
+    }
+    GroupName("会话")
+    Group {
+        ToggleRow("连接时保持屏幕常亮", keyboardSettings.keepAwake, "monitor") {
+            updateKeyboard(keyboardSettings.copy(keepAwake = it))
         }
     }
     GroupName("应用")
