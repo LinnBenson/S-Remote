@@ -8,7 +8,22 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -34,27 +49,101 @@ internal fun ComputerList(
     devices: List<Computer>,
     edit: (Computer) -> Unit,
     selectComputer: (Computer) -> Unit,
+    saveOrder: (List<Computer>) -> Unit,
 ) {
     if (devices.isEmpty()) {
         Group { Setting("添加电脑", icon = "plus") { edit(Computer()) } }
         return
     }
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(300.dp),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        items(devices, key = { it.id }) { device ->
-            ComputerCard(device, { selectComputer(device) }, { edit(device) })
+    val grid = rememberLazyGridState()
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val currentDevices by rememberUpdatedState(devices)
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    var drag by remember { mutableStateOf<ComputerDrag?>(null) }
+    val active = drag
+    LaunchedEffect(active, active?.released) {
+        if (active == null) return@LaunchedEffect
+        if (!active.released) {
+            with(density) { active.scrollAtEdge(60.dp.toPx(), 720.dp.toPx()) }
+        } else {
+            val from = active.position
+            val to = active.destination()
+            if (to != null) animate(0f, 1f, animationSpec = tween(145)) { progress, _ ->
+                active.position = lerp(from, to, progress)
+            }
+            drag = null
+        }
+    }
+
+    // 在网格外层接管长按，卡片滚出屏幕或被复用时也不会中断手势。
+    val input = Modifier.pointerInput(viewport, grid, density) {
+        try {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (drag != null || grid.isScrollInProgress) return@awaitEachGesture
+                val list = currentDevices
+                val info = grid.layoutInfo
+                val point = down.position - Offset(0f, info.beforeContentPadding.toFloat())
+                val item = info.visibleItemsInfo.firstOrNull {
+                    val local = point - it.offset.toOffset()
+                    local.x >= 0 && local.x < it.size.width && local.y >= 0 && local.y < it.size.height
+                } ?: return@awaitEachGesture
+                val device = list.getOrNull(item.index) ?: return@awaitEachGesture
+                if (device.id != item.key) return@awaitEachGesture
+                val origin = item.offset.toOffset() + Offset(0f, info.beforeContentPadding.toFloat())
+                val moving = ComputerDrag(device, item.size, down.position - origin, origin, list, grid)
+                val accepted = trackLongPress(down, view, moving) { drag = moving }
+                if (accepted) {
+                    moving.released = true
+                    if (moving.order != list) saveOrder(moving.order)
+                } else drag = null
+            }
+        } finally {
+            drag = null
+        }
+    }
+    Box(Modifier.fillMaxSize().onSizeChanged { viewport = it }.then(input)) {
+        LazyVerticalGrid(
+            state = grid,
+            columns = GridCells.Adaptive(300.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(active?.order ?: devices, key = { it.id }) { device ->
+                val placement = if (active?.device?.id == device.id) {
+                    Modifier.graphicsLayer { alpha = 0f }
+                } else Modifier.animateItem(
+                    fadeInSpec = null, placementSpec = tween(165), fadeOutSpec = null
+                )
+                ComputerCard(device, { selectComputer(device) }, { edit(device) }, placement)
+            }
+        }
+        if (active != null) {
+            val width = with(density) { active.size.width.toDp() }
+            val overlay = Modifier.width(width).clearAndSetSemantics {}.graphicsLayer {
+                translationX = active.position.x
+                translationY = active.position.y
+                shadowElevation = 8.dp.toPx()
+                shape = cardShape
+            }
+            ComputerCard(active.device, {}, {}, overlay)
         }
     }
 }
 
+private val cardShape = RoundedCornerShape(18.dp)
+
 @Composable
-private fun ComputerCard(device: Computer, connect: () -> Unit, edit: () -> Unit) {
-    Surface(shape = RoundedCornerShape(18.dp), color = Color.White) {
+private fun ComputerCard(
+    device: Computer,
+    connect: () -> Unit,
+    edit: () -> Unit,
+    modifier: Modifier,
+) {
+    Surface(modifier = modifier, shape = cardShape, color = Color.White) {
         Row(
             Modifier.fillMaxWidth().clickable(onClickLabel = "连接", onClick = connect)
                 .heightIn(min = 82.dp).padding(start = 14.dp, end = 6.dp),

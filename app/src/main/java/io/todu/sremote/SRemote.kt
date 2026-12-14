@@ -107,7 +107,7 @@ private fun ComputerState.SettingsPages(session: RdpSession, requestMic: () -> U
     ) {
         PageHeader(back)
         if (screen == "home") {
-            ComputerList(devices, ::edit, ::selectComputer)
+            ComputerList(devices, ::edit, ::selectComputer, ::saveOrder)
             return@Column
         }
         if (screen == "edit") formError?.let { Note(it, error = true) }

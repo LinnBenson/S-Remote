@@ -94,6 +94,12 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
         }
     }
 
+    fun saveOrder(order: List<Computer>) {
+        if (order == devices) return
+        devices = order
+        store.save(order)
+    }
+
     fun storeSessionPreference(transform: (Computer) -> Computer) {
         val id = candidate?.id
         val updated = devices.map { if (it.id == id) transform(it) else it }
