@@ -3,6 +3,7 @@ package io.todu.sremote
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -188,10 +190,14 @@ private fun ColumnScope.AboutPage() {
     Box(
         Modifier.align(Alignment.CenterHorizontally)
             .size(64.dp)
-            .background(blue, RoundedCornerShape(18.dp)),
+            .background(Color.White, RoundedCornerShape(18.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        SIcon("monitor", null, Color.White, 32)
+        Image(
+            painter = painterResource(R.drawable.ic_app_foreground),
+            contentDescription = null,
+            modifier = Modifier.requiredSize(96.dp),
+        )
     }
     Text(
         "S Remote",
