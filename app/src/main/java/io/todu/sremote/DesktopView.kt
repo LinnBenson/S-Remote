@@ -13,7 +13,6 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
-import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
@@ -36,7 +35,6 @@ class DesktopView(context: Context) : View(context) {
         get() = showEntireAtBase && zoom <= 1.001f
 
     private var ignoreOutside = false
-    var onZoom: ((Float) -> Unit)? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val ui = Handler(Looper.getMainLooper())
     private var panX = 0f
@@ -63,37 +61,51 @@ class DesktopView(context: Context) : View(context) {
             held = true
         }
     }
-    private val pinch =
-        ScaleGestureDetector(
-            context,
-            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                private var changed = false
+    private var mouseGestures: DesktopMouseGestures? = null
+    private var mouseScale = 1f
+    private val mouseOutput = object : DeckInput.Output {
+        override fun relative(dx: Float, dy: Float) {
+            session?.relative(dx * mouseScale, dy * mouseScale)
+        }
 
-                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                    changed = false
-                    return true
-                }
+        override fun button(right: Boolean, down: Boolean) {
+            session?.button(right, down)
+        }
 
-                override fun onScaleEnd(detector: ScaleGestureDetector) {
-                    if (!changed) return
-                    val frame = session?.frame ?: return
-                    val scale = maxOf(width.toFloat() / frame.width, height.toFloat() / frame.height)
-                    zoom = snapZoom(zoom, scale)
-                    if (zoom == 1f) resetZoom(1f) else invalidate()
-                    // 缩放途中只重绘桌面，结束后再同步菜单和持久化设置。
-                    onZoom?.invoke(zoom)
-                }
+        override fun dragButton(right: Boolean, down: Boolean) =
+            session?.tryPointerButton(right, down) == true
 
-                override fun onScale(detector: ScaleGestureDetector): Boolean {
-                    if (abs(detector.scaleFactor - 1f) > .005f) {
-                        changed = true
-                        zoom = (zoom * detector.scaleFactor).coerceIn(1f, 4f)
-                        invalidate()
-                    }
-                    return true
-                }
-            },
-        )
+        override fun scroll(direction: DeckScroll) {
+            session?.scrollDeck(direction)
+        }
+
+        override fun keyFeedback() {
+            mouseSettings.haptics.effect?.let { performHapticFeedback(it) }
+        }
+
+        override fun key(vk: Int, down: Boolean) = Unit
+        override fun fn() = Unit
+        override fun toggleMenu() = Unit
+    }
+
+    internal var mouseSettings = KeyboardSettings()
+        set(value) {
+            if (field.scrollSpeed != value.scrollSpeed) {
+                mouseGestures?.cancel()
+                mouseGestures = null
+            }
+            field = value
+        }
+
+    private fun handleMouseGesture(event: MotionEvent, scale: Float) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
+        mouseScale = mouseSettings.pointerSpeed / (100f * scale)
+        val gestures = mouseGestures ?: DesktopMouseGestures(
+            slop.toFloat(), 12f * resources.displayMetrics.density * 100f / mouseSettings.scrollSpeed,
+            mouseOutput,
+        ).also { mouseGestures = it }
+        gestures.handle(event)
+    }
 
     init {
         isFocusable = true
@@ -198,7 +210,14 @@ class DesktopView(context: Context) : View(context) {
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val s = session ?: return false
-        val g = geometry() ?: return true
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            resetInput()
+            return true
+        }
+        val g = geometry() ?: run {
+            resetInput()
+            return true
+        }
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) {
             updateExternalMouse(s, g, e, cursorOnly = false)
             return true
@@ -206,7 +225,10 @@ class DesktopView(context: Context) : View(context) {
         if (e.actionMasked == MotionEvent.ACTION_DOWN)
             ignoreOutside = fitting && !relativeMode && !g.contains(e.x, e.y)
         if (ignoreOutside) return true
-        pinch.onTouchEvent(e)
+        if (relativeMode) {
+            handleMouseGesture(e, g.scale)
+            return true
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 requestFocus()
@@ -218,7 +240,7 @@ class DesktopView(context: Context) : View(context) {
                 two = false
                 held = false
                 lastSpan = 0f
-                if (!relativeMode) s.move(g.x(e.x), g.y(e.y))
+                s.move(g.x(e.x), g.y(e.y))
                 ui.postDelayed(grab, ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -261,25 +283,20 @@ class DesktopView(context: Context) : View(context) {
                     if (abs(e.x - firstX) + abs(e.y - firstY) > slop) {
                         if (!moved) {
                             ui.removeCallbacks(grab)
-                            if (!relativeMode && !held) {
+                            if (!held) {
                                 s.button(down = true)
                                 held = true
                             }
                         }
                         moved = true
                     }
-                    if (relativeMode && moved)
-                        s.relative((e.x - oldX) / g.scale, (e.y - oldY) / g.scale)
-                    else if (!relativeMode) s.move(g.x(e.x), g.y(e.y))
-                    oldX = e.x
-                    oldY = e.y
+                    s.move(g.x(e.x), g.y(e.y))
                 }
             }
-            MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
                 ui.removeCallbacks(grab)
                 if (held) s.button(down = false)
-                else if (e.actionMasked == MotionEvent.ACTION_UP && !moved && !two) {
+                else if (!moved && !two) {
                     s.button(down = true)
                     s.button(down = false)
                     performClick()
@@ -449,6 +466,7 @@ class DesktopView(context: Context) : View(context) {
         physical(event) || super.onKeyUp(keyCode, event)
 
     internal fun resetInput() {
+        mouseGestures?.cancel()
         ui.removeCallbacks(grab)
         if (held || (externalButtons and MotionEvent.BUTTON_PRIMARY) != 0)
             session?.button(down = false)
@@ -464,15 +482,5 @@ class DesktopView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         resetInput()
         super.onDetachedFromWindow()
-    }
-}
-
-/** 以铺满倍率为基准，原始比例指远端一个像素对应本地一个像素。 */
-internal fun snapZoom(value: Float, coverScale: Float): Float {
-    val native = 1f / coverScale
-    return when {
-        value <= 1.04f -> 1f
-        native in 1f..4f && abs(value - native) <= native * .04f -> native
-        else -> value
     }
 }

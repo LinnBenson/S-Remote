@@ -173,10 +173,7 @@ internal fun SessionScreen(
                         v.relativeMode = mouse
                         v.deckVisible = showDeck
                         v.keepScreenOn = keyboardSettings.keepAwake && visible && state == LinkState.CONNECTED
-                        v.onZoom = {
-                            zoom = it
-                            saveZoom(it)
-                        }
+                        v.mouseSettings = keyboardSettings
                         v.showEntireAtBase = fitting || (!showDeck && autoResize)
                         v.postInvalidateOnAnimation()
                     },

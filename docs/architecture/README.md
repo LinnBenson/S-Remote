@@ -12,7 +12,7 @@ RdpSession 随 Activity 的 ViewModel 存活，通过 LibFreeRDP 管理原生连
 
 原生回调将变化区域写入帧缓冲。实时模式合并相邻绘制之间的更新通知，限帧模式由 FrameScheduler 合并刷新请求，DesktopPresentation 在到期时复制变化区域。写入、复制和绘制共用帧锁。切换会话或尺寸时清除旧的刷新任务和缓存。光标移动可以单独触发绘制，不会提前显示下一帧。
 
-DesktopTransformCache 复用相同视口、桌面尺寸、缩放和平移参数的坐标变换。双指缩放只在手势结束后吸附并保存，每台电脑按键盘布局对应的四种窗口状态分别记录倍率。
+DesktopTransformCache 复用相同视口、桌面尺寸、缩放和平移参数的坐标变换。DesktopMouseGestures 将鼠标模式的桌面触摸事件交给 DeckInput，双指滑动发送滚轮事件。触摸模式保留双指平移。缩放倍率由菜单调整，每台电脑按键盘布局对应的四种窗口状态分别记录倍率。
 
 ## 输入
 
