@@ -31,6 +31,9 @@ internal fun SessionScreen(
     fold: Rect?,
     initialZoom: Float,
     adaptiveFill: AdaptiveFill,
+    currentResolution: LiveResolution,
+    inner: Boolean,
+    separateScreens: Boolean,
     layout: KeyboardViewport,
     keyboardFraction: Float?,
     mouse: Boolean,
@@ -51,13 +54,12 @@ internal fun SessionScreen(
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val currentResolution by session.liveResolution.collectAsState()
     val visible by session.visibility.collectAsState()
     val resolving by session.liveResizeBusy.collectAsState()
     val fitting = adaptiveFill != AdaptiveFill.OFF
     val autoResize = fitting || currentResolution == LiveResolution.Automatic
-    var stableViewport by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var resolutionNote by remember { mutableStateOf<String?>(null) }
+    var stableViewport by remember(layout) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var resolutionNote by remember(inner) { mutableStateOf<String?>(null) }
     DisposableEffect(context) {
         val window = (context as? Activity)?.window
         val ctl = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -131,30 +133,35 @@ internal fun SessionScreen(
         val totalPx = with(density) { h.roundToPx() }
         val dividerPx = with(density) { divider.roundToPx() }
         val viewH = totalPx - dividerPx - with(density) { panelHeight.roundToPx() }
-        SideEffect { if ((fitting || !imeVisible) && viewW > 0 && viewH > 0) stableViewport = viewW to viewH }
+        // 切屏时系统键盘可能始终展开，普通自动模式按未被输入法遮挡时的窗口计算。
+        val resizeH = if (separateScreens && !fitting && systemIme && foldHeight == null)
+            viewH + WindowInsets.ime.getBottom(density) else viewH
+        SideEffect {
+            if ((separateScreens || fitting || !imeVisible) && viewW > 0 && resizeH > 0)
+                stableViewport = viewW to resizeH
+        }
         val source = if (state == LinkState.CONNECTED) resolution else null
-        LaunchedEffect(h, maxWidth, state) {
+        LaunchedEffect(h, maxWidth, state, inner) {
             if (!started && state == LinkState.CLOSED && h > 0.dp && maxWidth > 0.dp) {
-                start(viewW, viewH)
+                start(viewW, resizeH)
                 started = true
             }
         }
         LaunchedEffect(
-            layout, viewW, viewH, visible, state, resizingDivider, systemIme, autoResize, resolving
+            layout, viewW, resizeH, visible, state, resizingDivider, systemIme, autoResize, resolving
         ) {
             if (
                 visible && state == LinkState.CONNECTED &&
                     !resizingDivider &&
-                    (fitting || !systemIme) &&
-                    autoResize &&
+                    (separateScreens || autoResize && (fitting || !systemIme)) &&
                     !resolving &&
                     viewW > 0 &&
-                    viewH > 0
+                    resizeH > 0
             ) {
                 // 连接成功后，显示控制通道可能仍在协商。
                 delay(350)
                 repeat(3) { attempt ->
-                    if (session.resizeAutomaticDesktop(viewW, viewH)) return@LaunchedEffect
+                    if (session.resizeDesktop(viewW, resizeH, inner)) return@LaunchedEffect
                     if (attempt < 2) delay(500L * (attempt + 1))
                 }
             }
@@ -203,25 +210,29 @@ internal fun SessionScreen(
                                 open = false
                             }
                         } else {
-                            LiveResolutionPanel(
-                                actual = source,
-                                applied = currentResolution,
-                                canEdit = state == LinkState.CONNECTED,
-                                busy = resolving,
-                                note = resolutionNote,
-                            ) { choice ->
-                                focusManager.clearFocus()
-                                if (systemIme) setKeyboardMode(KeyboardMode.HIDDEN)
-                                resolutionNote = null
-                                scope.launch {
-                                    when (session.changeResolution(choice, stableViewport)) {
-                                        LiveResizeResult.APPLIED -> {
-                                            saveLiveResolution(choice)
-                                            resolutionNote = "已应用"
+                            // 即使两块屏的已保存尺寸相同，也不能沿用另一块屏未提交的输入。
+                            key(inner) {
+                                LiveResolutionPanel(
+                                    actual = source,
+                                    applied = currentResolution,
+                                    fill = adaptiveFill,
+                                    canEdit = state == LinkState.CONNECTED,
+                                    busy = resolving,
+                                    note = resolutionNote,
+                                ) { choice ->
+                                    focusManager.clearFocus()
+                                    if (systemIme) setKeyboardMode(KeyboardMode.HIDDEN)
+                                    resolutionNote = null
+                                    scope.launch {
+                                        when (session.changeResolution(choice, stableViewport, inner)) {
+                                            LiveResizeResult.APPLIED -> {
+                                                saveLiveResolution(choice)
+                                                resolutionNote = "已应用"
+                                            }
+                                            LiveResizeResult.UNAVAILABLE -> resolutionNote = "远端未开放动态调整"
+                                            LiveResizeResult.UNCONFIRMED -> resolutionNote = "远端未确认新尺寸"
+                                            LiveResizeResult.INVALID -> resolutionNote = "当前尺寸无法应用"
                                         }
-                                        LiveResizeResult.UNAVAILABLE -> resolutionNote = "远端未开放动态调整"
-                                        LiveResizeResult.UNCONFIRMED -> resolutionNote = "远端未确认新尺寸"
-                                        LiveResizeResult.INVALID -> resolutionNote = "当前尺寸无法应用"
                                     }
                                 }
                             }

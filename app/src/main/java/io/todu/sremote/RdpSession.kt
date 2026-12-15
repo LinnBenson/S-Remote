@@ -114,16 +114,22 @@ class RdpSession(app: Application) :
     @Volatile private var savedCredentials: Pair<String, String>? = null
     private var dims = 1280 to 720
     @Volatile private var lastResizeRequest: Pair<Int, Int>? = null
-    private val _liveResolution = MutableStateFlow<LiveResolution>(LiveResolution.Automatic)
-    val liveResolution = _liveResolution.asStateFlow()
+    @Volatile private var innerScreen = false
+    private var screenResizePending = false
     private val _liveResizeBusy = MutableStateFlow(false)
     val liveResizeBusy = _liveResizeBusy.asStateFlow()
 
     /** 窗口变化会取消上一次等待。发送成功不代表远端已经切换尺寸。 */
-    suspend fun resizeAutomaticDesktop(w: Int, h: Int): Boolean {
-        val computer = profile ?: return true
-        if (computer.width != null && computer.adaptiveFill == AdaptiveFill.OFF) return true
+    suspend fun resizeDesktop(w: Int, h: Int, inner: Boolean): Boolean {
+        val computer = profile?.forScreen(inner) ?: return true
         if (_liveResizeBusy.value || !active() || w <= 0 || h <= 0) return true
+        // 换屏后以稳定的新视口为固定轴基准，手动尺寸只在换屏时重新请求。
+        if (innerScreen != inner) {
+            innerScreen = inner
+            dims = w to h
+            screenResizePending = true
+        }
+        if (!screenResizePending && computer.width != null && computer.adaptiveFill == AdaptiveFill.OFF) return true
         val target = computer.desktopSize(w, h, dims)
         val id = instance
         // 快速展开后又折回时，旧请求可能还在路上，即便当前尺寸相同也要覆盖它。
@@ -139,22 +145,25 @@ class RdpSession(app: Application) :
             timeoutMs = 2400,
             superseded = superseded,
         )
+        if (result == LiveResizeResult.APPLIED && id == instance) screenResizePending = false
         return result == LiveResizeResult.APPLIED || id != instance || !active()
     }
 
     internal suspend fun changeResolution(
         choice: LiveResolution,
         viewport: Pair<Int, Int>?,
+        inner: Boolean,
     ): LiveResizeResult {
         val id = instance
         if (id == 0L || !active() || _liveResizeBusy.value) return LiveResizeResult.UNAVAILABLE
-        val computer = profile?.let(choice::update) ?: return LiveResizeResult.UNAVAILABLE
-        if (choice is LiveResolution.Manual && manualSizeError(choice.width, choice.height) != null)
+        val updated = profile?.updateScreen(inner, choice) ?: return LiveResizeResult.UNAVAILABLE
+        val computer = updated.forScreen(inner)
+        if (choice is LiveResolution.Manual && manualSizeError(choice.width, choice.height, computer.adaptiveFill) != null)
             return LiveResizeResult.INVALID
         if (viewport == null && (choice == LiveResolution.Automatic || computer.adaptiveFill != AdaptiveFill.OFF))
             return LiveResizeResult.INVALID
         val view = viewport ?: dims
-        val requested = computer.desktopSize(view.first, view.second, dims)
+        val requested = computer.desktopSize(view.first, view.second, if (inner != innerScreen) view else dims)
         _liveResizeBusy.value = true
         try {
             val result =
@@ -172,9 +181,11 @@ class RdpSession(app: Application) :
                 )
             if (id != instance || !active()) return LiveResizeResult.UNAVAILABLE
             if (result == LiveResizeResult.APPLIED) {
-                profile = computer
+                profile = updated
+                if (innerScreen != inner) dims = view
+                innerScreen = inner
+                screenResizePending = false
                 lastResizeRequest = requested
-                _liveResolution.value = choice
                 negotiated.value = ""
             } else lastResizeRequest = null
             return result
@@ -272,14 +283,12 @@ class RdpSession(app: Application) :
         width: Int,
         height: Int,
         micAllowed: Boolean,
+        inner: Boolean = false,
     ) {
         if (instance != 0L) return
         profile = p
-        val w = p.width
-        val h = p.height
-        _liveResolution.value =
-            if (w != null && h != null) LiveResolution.Manual(w, h, p.ratioLock)
-            else LiveResolution.Automatic
+        innerScreen = inner
+        screenResizePending = false
         _remoteResolution.value = null
         savedCredentials = username to password
         dims = width to height
@@ -308,7 +317,7 @@ class RdpSession(app: Application) :
     }
 
     private fun connect() {
-        val p = profile ?: return
+        val p = profile?.forScreen(innerScreen) ?: return
         if (instance != 0L || _state.value == LinkState.CONNECTING) return
         recovery.stop()
         error.value = ""
@@ -489,7 +498,7 @@ class RdpSession(app: Application) :
 
     private fun noteNegotiatedSize(width: Int, height: Int, bpp: Int) {
         val p = profile ?: return
-        val expected = lastResizeRequest ?: p.desktopSize(dims.first, dims.second)
+        val expected = lastResizeRequest ?: p.forScreen(innerScreen).desktopSize(dims.first, dims.second)
         negotiated.value =
             if (expected != (width to height) || (p.colorDepth != null && p.colorDepth != bpp))
                 "远端实际使用 ${width} × ${height} · ${bpp} 位"

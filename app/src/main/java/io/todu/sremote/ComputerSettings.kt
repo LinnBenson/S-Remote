@@ -131,12 +131,38 @@ private fun ComputerState.DesktopOptions(requestMic: () -> Unit) {
 @Composable
 internal fun ResolutionSettings(editing: Computer, update: (Computer) -> Unit) {
 
-    GroupName("分辨率")
+    GroupName(if (editing.innerResolution.enabled) "外屏分辨率" else "分辨率")
+    ResolutionFields(editing, update)
+    Spacer(Modifier.height(12.dp))
+    val inner = editing.innerResolution
+    Group {
+        ToggleRow("单独设置折叠屏分辨率", inner.enabled, "monitor") {
+            update(editing.copy(innerResolution = inner.copy(enabled = it)))
+        }
+    }
+    if (inner.enabled) {
+        GroupName("内屏分辨率")
+        ResolutionFields(editing.forScreen(true)) { update(editing.withInnerSize(it)) }
+    }
+    Spacer(Modifier.height(12.dp))
+    Group {
+        Choice(
+            "自适应铺满全屏",
+            editing.adaptiveFill.label,
+            "expand",
+            AdaptiveFill.entries.map { it.label },
+            AdaptiveFill.entries,
+        ) { update(editing.copy(adaptiveFill = it)) }
+    }
+}
+
+@Composable
+private fun ResolutionFields(editing: Computer, update: (Computer) -> Unit) {
     val custom = editing.resolutionIsCustom()
     Group {
         (listOf(null) + resolutionPresets).forEach { pair ->
             RadioRow(
-                pair?.let { "${it.first} × ${it.second}" } ?: "自动",
+                editing.resolutionPreset(pair).resolution(),
                 !custom && editing.width == pair?.first && editing.height == pair?.second,
             ) {
                 update(editing.resolutionPreset(pair))
@@ -149,29 +175,30 @@ internal fun ResolutionSettings(editing: Computer, update: (Computer) -> Unit) {
         Spacer(Modifier.height(12.dp))
         Group {
             val locked = editing.ratioLock != null
+            val fill = editing.adaptiveFill
             Row(
-                Modifier.fillMaxWidth().padding(end = 12.dp),
+                Modifier.fillMaxWidth().padding(end = if (fill == AdaptiveFill.OFF) 12.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Field(
-                        "宽度",
-                        editing.width?.takeIf { it > 0 }?.toString().orEmpty(),
-                        KeyboardType.Number,
-                    ) {
-                        update(editing.editResolutionWidth(it.toIntOrNull() ?: 0))
+                    if (fill != AdaptiveFill.HEIGHT) {
+                        Field(
+                            "宽度",
+                            editing.width?.takeIf { it > 0 }?.toString().orEmpty(),
+                            KeyboardType.Number,
+                        ) { update(editing.editResolutionWidth(it.toIntOrNull() ?: 0)) }
                     }
-                    DividerLine()
-                    Field(
-                        "高度",
-                        editing.height?.takeIf { it > 0 }?.toString().orEmpty(),
-                        KeyboardType.Number,
-                        readOnly = locked,
-                    ) {
-                        update(editing.editResolutionHeight(it.toIntOrNull() ?: 0))
+                    if (fill == AdaptiveFill.OFF) DividerLine()
+                    if (fill != AdaptiveFill.WIDTH) {
+                        Field(
+                            "高度",
+                            editing.height?.takeIf { it > 0 }?.toString().orEmpty(),
+                            KeyboardType.Number,
+                            readOnly = locked && fill == AdaptiveFill.OFF,
+                        ) { update(editing.editResolutionHeight(it.toIntOrNull() ?: 0)) }
                     }
                 }
-                FilledIconButton(
+                if (fill == AdaptiveFill.OFF) FilledIconButton(
                     onClick = { update(editing.toggleRatio()) },
                     enabled = locked || (editing.width ?: 0) > 0 && (editing.height ?: 0) > 0,
                     modifier = Modifier.size(42.dp),
@@ -189,16 +216,6 @@ internal fun ResolutionSettings(editing: Computer, update: (Computer) -> Unit) {
                 }
             }
         }
-    }
-    Spacer(Modifier.height(12.dp))
-    Group {
-        Choice(
-            "自适应铺满全屏",
-            editing.adaptiveFill.label,
-            "expand",
-            AdaptiveFill.entries.map { it.label },
-            AdaptiveFill.entries,
-        ) { update(editing.copy(adaptiveFill = it)) }
     }
 }
 

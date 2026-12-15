@@ -19,8 +19,11 @@ sealed interface LiveResolution {
     }
 }
 
-internal fun manualSizeError(w: Int?, h: Int?): String? =
+internal fun manualSizeError(w: Int?, h: Int?, fill: AdaptiveFill = AdaptiveFill.OFF): String? =
     when {
+        fill == AdaptiveFill.HEIGHT -> if (h in 200..8192) null else "高度须为 200–8192"
+        fill == AdaptiveFill.WIDTH && w !in 200..8192 -> "宽度须为 200–8192"
+        fill == AdaptiveFill.WIDTH -> if (w!! % 2 == 0) null else "会话中宽度须为偶数"
         w == null || h == null -> "请输入宽度和高度"
         w !in 200..8192 || h !in 200..8192 -> "会话中宽高须为 200–8192"
         w % 2 != 0 -> "会话中宽度须为偶数"

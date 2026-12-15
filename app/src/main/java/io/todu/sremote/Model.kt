@@ -54,6 +54,15 @@ data class ResolutionRatio(val width: Int, val height: Int) {
 
 internal val resolutionPresets = listOf(1280 to 720, 1920 to 1080)
 
+/** 关闭独立配置时仍保留上次填写的内屏尺寸。 */
+data class InnerResolution(
+    val enabled: Boolean = false,
+    val width: Int? = null,
+    val height: Int? = null,
+    val custom: Boolean = false,
+    val ratio: ResolutionRatio? = null,
+)
+
 data class Computer(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
@@ -83,7 +92,30 @@ data class Computer(
     val frameRefresh: FrameRefresh = FrameRefresh.REALTIME,
     val keyboardFn: Boolean = false,
     val adaptiveFill: AdaptiveFill = AdaptiveFill.OFF,
+    val innerResolution: InnerResolution = InnerResolution(),
 ) {
+    internal fun usesInner(layout: KeyboardViewport) = innerResolution.enabled &&
+        (layout == KeyboardViewport.LARGE_PORTRAIT || layout == KeyboardViewport.LARGE_LANDSCAPE)
+
+    internal fun forScreen(inner: Boolean): Computer {
+        val size = innerResolution
+        return if (inner && size.enabled) copy(
+            width = size.width, height = size.height, customResolution = size.custom, ratioLock = size.ratio,
+        ) else this
+    }
+
+    internal fun withInnerSize(size: Computer) = copy(
+        innerResolution = InnerResolution(true, size.width, size.height, size.customResolution, size.ratioLock)
+    )
+
+    internal fun updateScreen(inner: Boolean, choice: LiveResolution): Computer =
+        if (inner && innerResolution.enabled) withInnerSize(choice.update(forScreen(true)))
+        else choice.update(this)
+
+    internal fun liveSize(): LiveResolution =
+        if (width != null && height != null) LiveResolution.Manual(width, height, ratioLock)
+        else LiveResolution.Automatic
+
     fun error(): String? {
         if (name.isBlank()) return "请输入电脑名称"
         if (
@@ -96,13 +128,30 @@ data class Computer(
         )
             return "请输入主机名或 IP 地址，不要附带端口或路径"
         if (port !in 1..65535) return "端口须在 1–65535 之间"
+        sizeError(width, height)?.let { return it }
+        if (innerResolution.enabled) {
+            sizeError(innerResolution.width, innerResolution.height)?.let { return "内屏分辨率：$it" }
+        }
+        if (colorDepth != null && colorDepth !in setOf(16, 24, 32)) return "色深无效"
+        return null
+    }
+
+    private fun sizeError(width: Int?, height: Int?): String? {
+        // 独立配置需要在会话中动态切换，两块屏都要符合显示控制通道的尺寸限制。
+        if (width != null && height != null) {
+            if (innerResolution.enabled) return manualSizeError(width, height, adaptiveFill)
+            // 普通配置沿用原有尺寸范围，固定轴由 fit 在发起请求前规范化。
+            if (adaptiveFill != AdaptiveFill.OFF) {
+                val axis = if (adaptiveFill == AdaptiveFill.WIDTH) width else height
+                return if (axis in 1..16384) null else "请输入有效的固定尺寸"
+            }
+        }
         if (
             (width == null) != (height == null) ||
                 width != null && (width !in 1..16384 || height!! !in 1..16384)
         )
             return "请输入有效的自定义宽高"
         if (width != null && width.toLong() * height!! > 32_000_000L) return "该桌面尺寸超出安卓端可处理的范围"
-        if (colorDepth != null && colorDepth !in setOf(16, 24, 32)) return "色深无效"
         return null
     }
 
@@ -129,12 +178,21 @@ data class Computer(
     }
 
     fun editResolutionWidth(value: Int): Computer =
-        copy(width = value, height = ratioLock?.heightAt(value) ?: height, customResolution = true)
+        copy(
+            width = value,
+            height = if (adaptiveFill == AdaptiveFill.OFF) ratioLock?.heightAt(value) ?: height else height,
+            customResolution = true,
+        )
 
     fun editResolutionHeight(value: Int): Computer =
-        if (ratioLock != null) this else copy(height = value, customResolution = true)
+        if (ratioLock != null && adaptiveFill == AdaptiveFill.OFF) this else copy(height = value, customResolution = true)
 
-    fun resolution() = if (width == null) "自动" else "$width × $height"
+    fun resolution() = when {
+        width == null -> "自动"
+        adaptiveFill == AdaptiveFill.WIDTH -> "宽 $width"
+        adaptiveFill == AdaptiveFill.HEIGHT -> "高 $height"
+        else -> "$width × $height"
+    }
 
     fun arguments(viewWidth: Int, viewHeight: Int, micAllowed: Boolean) =
         buildList {

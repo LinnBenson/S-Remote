@@ -41,6 +41,7 @@ internal fun LiveResolutionPanel(
     busy: Boolean,
     note: String?,
     modifier: Modifier = Modifier,
+    fill: AdaptiveFill = AdaptiveFill.OFF,
     onApply: (LiveResolution) -> Unit,
 ) {
     val manual = applied as? LiveResolution.Manual
@@ -57,11 +58,11 @@ internal fun LiveResolutionPanel(
     val allowed = canEdit && !busy
     val wInt = w.toIntOrNull()
     val hInt = h.toIntOrNull()
-    val invalid = if (auto) null else manualSizeError(wInt, hInt)
+    val invalid = if (auto) null else manualSizeError(wInt, hInt, fill)
     val apply: () -> Unit = {
         if (allowed && invalid == null) {
             val draft =
-                if (auto) LiveResolution.Automatic else LiveResolution.Manual(wInt!!, hInt!!, ratio)
+                if (auto) LiveResolution.Automatic else LiveResolution.Manual(wInt ?: 1600, hInt ?: 900, ratio)
             onApply(draft)
         }
     }
@@ -102,7 +103,7 @@ internal fun LiveResolutionPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ResolutionInput(
+            if (fill != AdaptiveFill.HEIGHT) ResolutionInput(
                 "宽度",
                 if (auto) actual?.first?.toString().orEmpty() else w,
                 allowed && !auto,
@@ -111,7 +112,7 @@ internal fun LiveResolutionPanel(
             ) { text ->
                 editedSinceResult = true
                 w = text
-                ratio?.let { original ->
+                if (fill == AdaptiveFill.OFF) ratio?.let { original ->
                     h =
                         w.toIntOrNull()
                             ?.takeIf { it > 0 }
@@ -121,7 +122,7 @@ internal fun LiveResolutionPanel(
                 }
             }
             val lockEnabled = allowed && !auto && (locked || (wInt ?: 0) > 0 && (hInt ?: 0) > 0)
-            Box(
+            if (fill == AdaptiveFill.OFF) Box(
                 Modifier.size(28.dp)
                     .clip(RoundedCornerShape(7.dp))
                     .background(if (locked) Color(0xff2c4c72) else Color(0xff25384f))
@@ -147,10 +148,10 @@ internal fun LiveResolutionPanel(
                     15,
                 )
             }
-            ResolutionInput(
+            if (fill != AdaptiveFill.WIDTH) ResolutionInput(
                 "高度",
                 if (auto) actual?.second?.toString().orEmpty() else h,
-                allowed && !auto && !locked,
+                allowed && !auto && (!locked || fill == AdaptiveFill.HEIGHT),
                 Modifier.weight(1f),
                 apply,
             ) {

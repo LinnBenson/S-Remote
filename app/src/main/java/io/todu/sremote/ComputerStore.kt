@@ -37,6 +37,19 @@ class ComputerStore(context: Context) {
                 c.keyboardHeights.forEach { (layout, height) -> put(layout.name, height.toDouble()) }
             })
         }
+        val inner = c.innerResolution
+        if (inner.enabled || inner.width != null) {
+            put("innerResolution", JSONObject().apply {
+                put("enabled", inner.enabled)
+                put("width", inner.width)
+                put("height", inner.height)
+                put("custom", inner.custom)
+                inner.ratio?.let {
+                    put("ratioWidth", it.width)
+                    put("ratioHeight", it.height)
+                }
+            })
+        }
         put("adaptiveFill", c.adaptiveFill.name)
         put("id", c.id); put("name",c.name); put("host",c.host); put("port",c.port); put("username",c.username)
         put("width",c.width); put("height",c.height); put("customResolution",c.customResolution);put("frameRefresh",c.frameRefresh.name)
@@ -85,6 +98,15 @@ class ComputerStore(context: Context) {
             }
         },
         keyboardFraction=o.optDouble("keyboardFraction").toFloat().takeIf{it.isFinite() && it in .26f.. .66f},
+        innerResolution = o.optJSONObject("innerResolution")?.let {
+            InnerResolution(
+                enabled = it.optBoolean("enabled"),
+                width = if (it.isNull("width")) null else it.optInt("width"),
+                height = if (it.isNull("height")) null else it.optInt("height"),
+                custom = it.optBoolean("custom"),
+                ratio = runCatching { ResolutionRatio(it.getInt("ratioWidth"), it.getInt("ratioHeight")) }.getOrNull(),
+            )
+        } ?: InnerResolution(),
         customResolution=o.optBoolean("customResolution"),
         ratioLock=runCatching { ResolutionRatio(o.getInt("ratioWidth"),o.getInt("ratioHeight")) }.getOrNull(),
         frameRefresh=runCatching { FrameRefresh.valueOf(o.optString("frameRefresh")) }.getOrDefault(FrameRefresh.REALTIME),

@@ -68,12 +68,16 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
         config.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
     )
     val device = devices.firstOrNull { it.id == candidate?.id } ?: candidate
+    val inner = device?.usesInner(layout) == true
     SessionScreen(
         session,
         fold,
         device?.zoomByLayout?.get(layout)
             ?: if (device?.adaptiveFill == AdaptiveFill.OFF) device.initialZoom else 1f,
-        candidate?.adaptiveFill ?: AdaptiveFill.OFF,
+        device?.adaptiveFill ?: AdaptiveFill.OFF,
+        device?.forScreen(inner)?.liveSize() ?: LiveResolution.Automatic,
+        inner,
+        device?.innerResolution?.enabled == true,
         layout,
         device?.keyboardHeights?.get(layout) ?: device?.keyboardFraction,
         mouse = device?.mouseLayouts?.contains(layout) == true,
@@ -93,7 +97,7 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
             }
         },
         saveKeyboardFn = { enabled -> storeSessionPreference { it.copy(keyboardFn = enabled) } },
-        saveLiveResolution = { choice -> storeSessionPreference(choice::update) },
+        saveLiveResolution = { choice -> storeSessionPreference { it.updateScreen(inner, choice) } },
         start = { w, h ->
             val p = candidate
             val key = auth
@@ -106,6 +110,7 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
                     h,
                     context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED,
+                    inner = inner,
                 )
                 auth = null
             }
