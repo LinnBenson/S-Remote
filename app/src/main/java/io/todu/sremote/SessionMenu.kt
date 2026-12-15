@@ -22,9 +22,7 @@ import androidx.compose.ui.unit.dp
 internal fun BoxWithConstraintsScope.SessionMenu(
     open: Boolean,
     showDeck: Boolean,
-    systemIme: Boolean,
     toggle: () -> Unit,
-    toggleSystemKeyboard: () -> Unit,
     voice: VoiceInput,
     startVoice: () -> Unit,
     settings: KeyboardSettings,
@@ -35,12 +33,12 @@ internal fun BoxWithConstraintsScope.SessionMenu(
     var floatAnchor by remember { mutableStateOf(Offset(1f, 1f)) }
     val edge = 4.dp
     val buttonHit = 44.dp
-    val roomX = (maxWidth - buttonHit * 4 - edge * 2).coerceAtLeast(0.dp)
+    val roomX = (maxWidth - buttonHit * 3 - edge * 2).coerceAtLeast(0.dp)
     val roomY = (maxHeight - buttonHit - edge * 2).coerceAtLeast(0.dp)
-    val floatX = edge + buttonHit * 3 + roomX * floatAnchor.x
+    val floatX = edge + buttonHit * 2 + roomX * floatAnchor.x
     val floatY = edge + roomY * floatAnchor.y
     if (!showDeck) {
-        // 四个按钮共用拖动锚点，菜单展开时让出左侧空间。
+        // 三个按钮共用拖动锚点，菜单展开时让出左侧空间。
         val dragControls: (Offset) -> Unit = { drag ->
             floatAnchor = Offset(
                 shiftAnchor(floatAnchor.x, drag.x, with(density) { roomX.toPx() }),
@@ -49,32 +47,26 @@ internal fun BoxWithConstraintsScope.SessionMenu(
         }
         // 保留按下的节点，避免浮窗刚出现就取消长按手势。
         val listening = voice.stage != VoiceStage.IDLE
-        val start = if (open) floatX else floatX - buttonHit * 3
+        val start = if (open) floatX else floatX - buttonHit * 2
         Box(
-            Modifier.offset(start, floatY).size(if (open) buttonHit else buttonHit * 4, buttonHit)
+            Modifier.offset(start, floatY).size(if (open) buttonHit else buttonHit * 3, buttonHit)
                 .graphicsLayer { alpha = if (listening) 0f else 1f },
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                Modifier.size(if (open) 32.dp else 160.dp, 32.dp)
+                Modifier.size(if (open) 32.dp else 116.dp, 32.dp)
                     .background(dark.copy(alpha = .72f), RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!open) for (offset in listOf(-42, 0, 42)) {
+                if (!open) for (offset in listOf(-21, 21)) {
                     Spacer(Modifier.offset(x = offset.dp).size(1.dp, 16.dp).background(Color.White.copy(alpha = .32f)))
                 }
             }
             if (!open) {
-                FloatingVoiceKey(Modifier.offset(x = (-22).dp).size(buttonHit), voice, settings.haptics, startVoice)
+                FloatingVoiceKey(Modifier.align(Alignment.CenterStart).offset(x = 2.dp).size(buttonHit - 2.dp, buttonHit), voice, settings.haptics, startVoice)
                 FloatingControl(
-                    R.drawable.sr_type, "输入文字", Modifier.offset(x = 22.dp).size(buttonHit),
+                    R.drawable.sr_type, "输入文字", Modifier.size(buttonHit),
                     onType, onDrag = dragControls,
-                )
-                FloatingControl(
-                    R.drawable.sr_keyboard, if (systemIme) "收起系统键盘" else "弹出系统键盘",
-                    Modifier.align(Alignment.CenterStart).size(buttonHit),
-                    toggleSystemKeyboard, onDrag = dragControls,
-                    iconOffset = 4.dp, active = systemIme,
                 )
             }
             FloatingControl(

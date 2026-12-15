@@ -40,7 +40,6 @@ internal fun FloatingControl(
     onToggle: () -> Unit,
     onDragStarted: () -> Unit = {},
     iconOffset: Dp = 0.dp,
-    active: Boolean = false,
     onDrag: (Offset) -> Unit,
 ) {
     val toggle by rememberUpdatedState(onToggle)
@@ -112,7 +111,7 @@ internal fun FloatingControl(
             contentAlignment = Alignment.Center,
         ) {
             Icon(painterResource(icon), desc, Modifier.size(16.dp),
-                tint = if (active) Color(0xffa8d4ff) else Color.White)
+                tint = Color.White)
         }
     }
 }

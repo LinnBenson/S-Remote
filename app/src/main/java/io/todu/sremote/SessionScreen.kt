@@ -210,7 +210,7 @@ internal fun SessionScreen(
                     WindowInsets.safeDrawing
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(controlInsets)) {
-                    SessionMenu(open, showDeck, systemIme, toggleMenu, ::toggleSystemKeyboard,
+                    SessionMenu(open, showDeck, toggleMenu,
                         voice, startVoice, keyboardSettings, onType = { typing = true }) {
                         // 即使两块屏的已保存尺寸相同，也不能沿用另一块屏未提交的输入。
                         if (vnc && !vncResizable) {
