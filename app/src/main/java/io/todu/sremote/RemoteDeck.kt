@@ -27,6 +27,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -236,38 +237,46 @@ internal fun RemoteDeck(
         }
 
     KeyboardDeckFrame(modifier.then(input), settings.spacingDp, settings.theme) {
-        if (voice != null && voice.stage != VoiceStage.IDLE) {
-            VoicePanel(voice, settings.theme, startVoice)
-            return@KeyboardDeckFrame
-        }
         val tight = maxWidth < 520.dp
         // 数字行最矮，统一按它的可用高度排版，切换 Fn 时符号间距不跳动。
         val cells = geometry.layout(rows, constraints.maxWidth, constraints.maxHeight)
+        val speaking = voice != null && voice.stage != VoiceStage.IDLE
+        // 用实际键帽的下边界定位面板，Fn、键距和触控板高度都不会挪动麦克风。
+        val panelHeight = if (speaking) {
+            val minimum = with(density) {
+                54.dp.roundToPx() + 44.sp.roundToPx()
+            }
+            val thirdRow = rows[0].size + rows[1].size + rows[2].size - 1
+            val target = maxOf(minimum, cells.getOrNull(thirdRow)?.bottom ?: 0)
+            cells.firstOrNull { it.bottom >= target }?.bottom ?: constraints.maxHeight
+        } else 0
+        val hidden = if (speaking) cells.indexOfLast { it.bottom <= panelHeight } + 1 else 0
         val symbolScale = with(density) {
             val height = cells.firstOrNull()?.height ?: 0
             val required = (if (tight) 22.sp else 30.sp).toPx() + 5.dp.toPx()
             (height / required).coerceIn(.1f, 1f)
         }
         Layout(
-            modifier = Modifier.fillMaxSize(),
+            modifier = if (speaking) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize(),
             content = {
-                keys.forEach { key ->
-                    val selected = key in pressed || (key.code == VK_CAPITAL && capsLocked)
+                for (index in hidden until cells.size) {
+                    val key = keys[index]
+                    val recording = key.action == DeckAction.VOICE && voice?.stage == VoiceStage.CAPTURE
+                    val selected = recording || key in pressed || (key.code == VK_CAPITAL && capsLocked)
                     if (key.action == DeckAction.PAD)
                         PadFace(
                             key,
                             settings.theme,
                             key.mouseButton != null && (selected || pressedPad == key.mouseButton),
                             active,
-                        ) {
-                            if (key.action == DeckAction.VOICE) beginVoice() else router.accessibilityTap(key)
-                        }
+                        ) { router.accessibilityTap(key) }
                     else {
                         val menu = key.action == DeckAction.MENU
                         val face = if (menu && menuOpen) key.copy(label = "关闭会话菜单", icon = "deck_close") else key
                         KeyFace(
                             face, settings.theme, selected || (menu && menuOpen),
                             active, tight, selectionHeld, symbolScale,
+                            cancelling = recording && voice?.sliding == true,
                             fnLit = key.action == DeckAction.FN && fn,
                         ) {
                             if (key.action == DeckAction.VOICE) beginVoice() else router.accessibilityTap(key)
@@ -279,10 +288,16 @@ internal fun RemoteDeck(
             val w = limits.maxWidth
             val h = limits.maxHeight
             val placed =
-                children.zip(cells) { child, cell ->
+                children.mapIndexed { index, child ->
+                    val cell = cells[index + hidden]
                     child.measure(Constraints.fixed(cell.width, cell.height)) to cell
                 }
             layout(w, h) { placed.forEach { (child, cell) -> child.place(cell.left, cell.top) } }
+        }
+        if (speaking) {
+            Box(Modifier.fillMaxWidth().height(with(density) { panelHeight.toDp() })) {
+                VoicePanel(voice, settings.theme, startVoice)
+            }
         }
     }
 }
@@ -361,6 +376,7 @@ private fun KeyFace(
     tight: Boolean,
     dragging: Boolean,
     symbolScale: Float,
+    cancelling: Boolean,
     fnLit: Boolean,
     tap: () -> Unit,
 ) {
@@ -369,8 +385,8 @@ private fun KeyFace(
     // 连接中远端输入已停用，本地菜单仍需响应点击。
     val localMenu = !active && key.action == DeckAction.MENU
     val shape = RoundedCornerShape(7.dp)
-    val face = theme.face(key, selected)
-    val edge = if (selected) theme.accent else theme.edge
+    val face = if (cancelling) theme.voiceDanger else theme.face(key, selected)
+    val edge = if (selected) face else theme.edge
     val labelColor = (if (selected) theme.onAccent else theme.text).copy(alpha = opacity)
     Box(
         Modifier.fillMaxSize()

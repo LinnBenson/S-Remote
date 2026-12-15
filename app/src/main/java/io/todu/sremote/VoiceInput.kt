@@ -42,6 +42,7 @@ internal class VoiceInput(
     var transcript by mutableStateOf("")
     var message by mutableStateOf("")
     var sliding by mutableStateOf(false)
+    var editing by mutableStateOf(false)
     var held by mutableStateOf(false)
     var batch by mutableStateOf(false)
         private set
@@ -58,6 +59,7 @@ internal class VoiceInput(
         stream = null
         transcript = ""
         message = ""
+        editing = false
         held = false
         sliding = false
         confirmed = false
@@ -179,7 +181,7 @@ internal fun rememberVoiceInput(session: RdpSession, epoch: Long, connected: Boo
     val options = remember(context) { VoiceOptions(context) }
     val scope = rememberCoroutineScope()
     val voice = remember(session, epoch) {
-        VoiceInput(scope, options, session::voiceNotice, { session.profile?.vnc == true }) { session.inputVoice(it, epoch) }
+        VoiceInput(scope, options, session::voiceNotice, { session.profile?.vnc == true }) { session.inputMessage(it.trim(), epoch) }
     }
     DisposableEffect(voice, connected) { onDispose { voice.cancel() } }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {

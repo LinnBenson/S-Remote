@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -33,7 +34,7 @@ internal fun shiftAnchor(position: Float, pixels: Float, available: Float): Floa
 
 @Composable
 internal fun FloatingControl(
-    icon: String,
+    @androidx.annotation.DrawableRes icon: Int,
     desc: String,
     modifier: Modifier,
     onToggle: () -> Unit,
@@ -110,7 +111,8 @@ internal fun FloatingControl(
                 .background(if (dragging) Color.White.copy(alpha = .18f) else Color.Transparent, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            SIcon(icon, desc, if (active) Color(0xffa8d4ff) else Color.White, 16)
+            Icon(painterResource(icon), desc, Modifier.size(16.dp),
+                tint = if (active) Color(0xffa8d4ff) else Color.White)
         }
     }
 }

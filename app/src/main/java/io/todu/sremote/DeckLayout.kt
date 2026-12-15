@@ -102,6 +102,8 @@ internal object DeckLayout {
         val width: Int,
         val height: Int,
     ) {
+        val bottom get() = top + height
+
         fun contains(x: Float, y: Float) =
             x >= left && x < left + width && y >= top && y < top + height
     }

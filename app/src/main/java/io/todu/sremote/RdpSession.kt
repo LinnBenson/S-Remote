@@ -892,11 +892,11 @@ class RdpSession(app: Application) :
 
     internal fun voiceNotice(message: String) = notifyInput(message)
 
-    internal suspend fun inputVoice(value: String, epoch: Long): String? {
-        if (!active() || !clipboardForeground || epoch != _inputEpoch.value) return "连接已变化，请重新录音"
+    internal suspend fun inputMessage(value: String, epoch: Long): String? {
+        if (!active() || !clipboardForeground || epoch != _inputEpoch.value) return "连接已变化，请重新输入"
         if (!keys.idle) return "请先松开其他按键"
-        // 避免语音中的换行在终端或聊天窗口被当成回车。
-        val line = value.replace(Regex("[\r\n\t]+"), " ").trim()
+        // 避免文字中的换行在终端或聊天窗口被当成回车。
+        val line = value.replace(Regex("[\r\n\t]+"), " ")
         if (line.length > 4096) return "文字过长，请分段输入"
         if (vnc == null && !LibFreeRDP.isUnicodeInputSupported(instance)) {
             val id = instance

@@ -29,4 +29,6 @@ DesktopView 处理桌面触摸、鼠标和系统输入法。RemoteDeck 将自绘
 
 VoiceInput 绑定当前会话的输入代次。轻点后可以预览和编辑，长按松手或确认发送时立即恢复按键。VoiceTranscript 分开维护句内分块与整句结果，结束帧无文字时使用最近的有效预览。远端不支持 Unicode 时，VoicePaste 先发送本次文字，再核对会话和按键状态并发送一次 Ctrl+V。手机剪贴板的监听仍由电脑配置决定。
 
+自绘键盘根据 DeckLayout 的实际行边界为 VoicePanel 预留前三排，高度不足时按整行扩展。长按时省略操作栏，原麦克风手势持续接收上滑和抬手事件。收起键盘后，FloatingVoicePanel 按文字宽度展开。两种面板共用 VoiceInput，结束识别的占位文字只在界面中显示。
+
 VoiceMicrophone 串行管理本机录音。构建脚本应用 audin-dictation.patch，给 FreeRDP 的 OpenSL ES 采集端增加听写开关。听写期间释放采集设备，保留远端通道请求。AudioRecord 释放后立即恢复仍在请求的设备，等待转写时不再占用录音资源。修改补丁后需重建原生库。

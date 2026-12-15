@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -91,7 +90,19 @@ internal fun SessionScreen(
     var started by remember { mutableStateOf(false) }
     var originY by remember { mutableFloatStateOf(0f) }
     val deckExpanded = keyboardMode == KeyboardMode.DECK
-    val imeVisible = WindowInsets.isImeVisible
+    var typing by remember(session, inputEpoch, state) { mutableStateOf(false) }
+    val ime = rememberSessionIme(voice, typing || voice.editing)
+    val imeVisible = ime.visible
+    if (typing) {
+        SessionTextEditor(keyboardSettings.theme, "输入文字", "", { typing = false }) {
+            session.inputMessage(it, inputEpoch)
+        }
+    } else if (voice.editing) {
+        SessionTextEditor(keyboardSettings.theme, "编辑文字", voice.transcript, { voice.editing = false }) {
+            voice.transcript = it
+            null
+        }
+    }
     val systemIme = keyboardMode == KeyboardMode.SYSTEM || imeVisible
     SessionIme(session, desktop, layout, keyboardMode, state, visible, imeVisible, setKeyboardMode)
 
@@ -113,7 +124,8 @@ internal fun SessionScreen(
     BoxWithConstraints(
         Modifier.fillMaxSize()
             .background(dark)
-            .imePadding()
+            .windowInsetsPadding(ime.insets)
+            .consumeWindowInsets(WindowInsets.ime)
             .onGloballyPositioned { originY = it.positionInWindow().y }
     ) {
         val h = maxHeight
@@ -133,7 +145,7 @@ internal fun SessionScreen(
         val viewH = totalPx - dividerPx - with(density) { panelHeight.roundToPx() }
         // 切屏时系统键盘可能始终展开，普通自动模式按未被输入法遮挡时的窗口计算。
         val resizeH = if (separateScreens && !fitting && systemIme && foldHeight == null)
-            viewH + WindowInsets.ime.getBottom(density) else viewH
+            viewH + ime.insets.getBottom(density) else viewH
         SideEffect {
             if ((separateScreens || fitting || !imeVisible) && viewW > 0 && resizeH > 0)
                 stableViewport = viewW to resizeH
@@ -199,7 +211,7 @@ internal fun SessionScreen(
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(controlInsets)) {
                     SessionMenu(open, showDeck, systemIme, toggleMenu, ::toggleSystemKeyboard,
-                        voice, startVoice, keyboardSettings) {
+                        voice, startVoice, keyboardSettings, onType = { typing = true }) {
                         // 即使两块屏的已保存尺寸相同，也不能沿用另一块屏未提交的输入。
                         if (vnc && !vncResizable) {
                             source?.let { (w, h) ->

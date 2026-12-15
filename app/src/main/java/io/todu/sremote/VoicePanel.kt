@@ -9,65 +9,67 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.launch
 
-/** 复用键盘容器，不改变远程桌面的可用高度。 */
+/** 自绘和悬浮入口共用录音状态，编辑时只修改草稿，确认后再替换转写内容。 */
 @Composable
-internal fun VoicePanel(voice: VoiceInput, theme: KeyboardTheme, retry: () -> Unit) {
-    val recording = voice.stage == VoiceStage.CAPTURE
-    val reviewing = voice.stage == VoiceStage.REVIEW
-    var editing by remember { mutableStateOf(false) }
+internal fun VoicePanel(
+    voice: VoiceInput, theme: KeyboardTheme, retry: () -> Unit, floating: Boolean = false,
+) {
+    val colors = remember(theme, floating) { VoiceColors(theme, floating) }
     BackHandler { voice.cancel() }
-    BoxWithConstraints(Modifier.fillMaxSize().background(theme.letter, RoundedCornerShape(14.dp))) {
-        val compact = maxHeight < 190.dp
-        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = if (compact) 2.dp else 12.dp)) {
-            VoiceHeader(voice, theme, compact) { editing = true }
-            if (recording && !compact) VoiceWave(voice, theme)
-            val scroll = rememberScrollState()
-            LaunchedEffect(voice.transcript, scroll.maxValue) {
-                if (recording) scroll.scrollTo(scroll.maxValue)
-            }
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-                if (voice.message.isNotBlank() && voice.stage != VoiceStage.WAIT)
-                    Text(voice.message, color = theme.hint, fontSize = 14.sp)
-                Text(voice.transcript, Modifier.fillMaxWidth().clickable(enabled = reviewing) { editing = true },
-                    color = theme.text, fontSize = 18.sp, lineHeight = 28.sp)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically) {
-                if (recording && voice.held) {
-                    Text(if (voice.sliding) "移回继续录音" else "松开输入 · 上滑取消",
-                        Modifier.padding(vertical = 8.dp), color = theme.hint)
-                } else {
-                    VoiceButton("取消", theme, Modifier.weight(1f)) { voice.cancel() }
-                    if (reviewing || voice.stage == VoiceStage.ERROR)
-                        VoiceButton("重录", theme, Modifier.weight(1f), !reviewing, retry)
-                    if (recording) VoiceButton("完成", theme, Modifier.weight(2f), true) { voice.finish() }
-                    if (reviewing) VoiceButton("输入到电脑", theme, Modifier.weight(2f), true) { voice.submit() }
-                }
-            }
-        }
+    if (floating) {
+        FloatingVoicePanel(voice, colors, retry) { voice.editing = true }
+    } else {
+        DeckVoicePanel(voice, colors, retry) { voice.editing = true }
     }
-    if (editing) Dialog(onDismissRequest = { editing = false }) {
-        var draft by remember { mutableStateOf(voice.transcript) }
+}
+
+@Composable
+internal fun SessionTextEditor(
+    theme: KeyboardTheme,
+    title: String,
+    initial: String,
+    dismiss: () -> Unit,
+    submit: suspend (String) -> String?,
+) {
+    var sending by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = { if (!sending) dismiss() }) {
+        val dialogColors = remember(theme) { VoiceColors(theme, false) }
+        var draft by remember { mutableStateOf(initial) }
+        var error by remember { mutableStateOf<String?>(null) }
+        val focus = remember { FocusRequester() }
+        val scope = rememberCoroutineScope()
+        LaunchedEffect(focus) { focus.requestFocus() }
         Column(Modifier.background(theme.letter, RoundedCornerShape(16.dp)).padding(16.dp)) {
-            Text("编辑文字", color = theme.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = theme.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(12.dp))
-            BasicTextField(draft, { draft = it }, Modifier.fillMaxWidth().heightIn(96.dp, 230.dp),
-                textStyle = TextStyle(color = theme.text, fontSize = 17.sp), cursorBrush = SolidColor(theme.accent))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VoiceButton("取消", theme, Modifier.weight(1f)) { editing = false }
-                VoiceButton("完成", theme, Modifier.weight(1f), true) {
-                    if (draft.isNotBlank()) {
-                        voice.transcript = draft
-                        editing = false
+            BasicTextField(draft, { draft = it; error = null },
+                Modifier.focusRequester(focus).fillMaxWidth().weight(1f, fill = false).heightIn(72.dp, 230.dp),
+                readOnly = sending, textStyle = TextStyle(color = theme.text, fontSize = 17.sp), cursorBrush = SolidColor(theme.accent))
+            error?.let { Text(it, color = dialogColors.danger, fontSize = 13.sp) }
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VoiceButton("取消", dialogColors, Modifier.weight(1f)) { if (!sending) dismiss() }
+                VoiceButton("完成", dialogColors, Modifier.weight(1f), primary = true) {
+                    if (!sending && draft.isNotBlank()) {
+                        // 剪贴板回退需要等待远端处理，期间避免重复提交。
+                        sending = true
+                        scope.launch {
+                            error = submit(draft)
+                            if (error == null) dismiss() else sending = false
+                        }
                     }
                 }
             }
@@ -76,64 +78,86 @@ internal fun VoicePanel(voice: VoiceInput, theme: KeyboardTheme, retry: () -> Un
 }
 
 @Composable
-private fun VoiceButton(label: String, theme: KeyboardTheme, modifier: Modifier, primary: Boolean = false, action: () -> Unit) {
-    Box(modifier.height(44.dp).background(if (primary) theme.accent else theme.pad, RoundedCornerShape(12.dp))
-        .clickable(onClick = action), contentAlignment = Alignment.Center) {
-        Text(label, color = if (primary) theme.onAccent else theme.text, fontSize = 14.sp)
+private fun DeckVoicePanel(voice: VoiceInput, colors: VoiceColors, retry: () -> Unit, edit: () -> Unit) {
+    val recording = voice.stage == VoiceStage.CAPTURE
+    val held = recording && (voice.held || voice.sliding)
+    val cancelling = recording && voice.sliding
+    val shape = RoundedCornerShape(14.dp)
+    val bg = if (cancelling) lerp(colors.surface, colors.danger, .08f) else colors.surface
+    val edge = if (cancelling) colors.danger.copy(alpha = .26f) else colors.edge
+    BoxWithConstraints(Modifier.fillMaxSize().clip(shape).background(bg).border(1.dp, edge, shape)) {
+        val compact = maxHeight < 126.dp
+        val tiny = maxHeight < 92.dp
+        val header = !tiny || held
+        Column(Modifier.fillMaxSize().padding(horizontal = if (compact) 8.dp else 12.dp,
+            vertical = if (compact) 3.dp else 8.dp)) {
+            if (header) {
+                VoiceHeader(voice, colors, compact, edit)
+            }
+            VoiceText(voice, colors, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 3.dp),
+                compact, edit, showStatus = !header)
+            // 按住时保留完整的文字区，抬手和取消仍由麦克风的手势处理。
+            if (!held) VoiceActions(voice, colors, retry, compact)
+        }
     }
 }
 
 @Composable
-private fun VoiceHeader(voice: VoiceInput, theme: KeyboardTheme, compact: Boolean, edit: () -> Unit) {
+private fun VoiceHeader(voice: VoiceInput, colors: VoiceColors, compact: Boolean, edit: () -> Unit) {
+    val danger = voice.sliding
+    val accent = if (danger) colors.danger else colors.emphasis
+    Row(Modifier.fillMaxWidth().height(if (compact) 26.dp else 34.dp).padding(horizontal = 3.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        when (voice.stage) {
+            VoiceStage.CAPTURE -> {
+                VoiceWave(voice, accent, Modifier.width(if (compact) 54.dp else 76.dp).height(22.dp))
+                Spacer(Modifier.width(9.dp))
+                VoiceTime(voice, colors.hint)
+                Spacer(Modifier.weight(1f))
+                if (voice.held || danger) {
+                    SIcon(if (danger) "arrowdown" else "arrowup", null, accent, 14)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (danger) "移回继续录音" else "上滑取消", color = accent,
+                        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            VoiceStage.REVIEW -> {
+                SIcon("check", null, accent, 17)
+                Spacer(Modifier.width(6.dp))
+                Text("确认文字", Modifier.weight(1f), color = colors.text, fontSize = 15.sp, maxLines = 1)
+                EditVoiceText(colors, edit)
+            }
+            VoiceStage.WAIT -> Text(voice.message.ifBlank { "正在识别…" }, color = colors.hint, fontSize = 14.sp)
+            else -> Text("语音输入", color = colors.text, fontSize = 15.sp)
+        }
+    }
+}
+
+@Composable
+internal fun VoiceText(
+    voice: VoiceInput, colors: VoiceColors, modifier: Modifier, compact: Boolean,
+    edit: () -> Unit, showStatus: Boolean = false,
+) {
+    val recording = voice.stage == VoiceStage.CAPTURE
     val review = voice.stage == VoiceStage.REVIEW
-    val title = when (voice.stage) {
-        VoiceStage.CAPTURE -> when {
-            voice.sliding -> "松开取消"
-            voice.batch -> "正在录音"
-            else -> "正在聆听"
+    val scroll = rememberScrollState()
+    LaunchedEffect(recording, scroll.maxValue) {
+        if (recording) scroll.scrollTo(scroll.maxValue) else scroll.scrollTo(0)
+    }
+    Column(modifier.verticalScroll(scroll)) {
+        val status = when (voice.stage) {
+            VoiceStage.WAIT -> if (showStatus) voice.message.ifBlank { "正在识别…" } else ""
+            VoiceStage.CAPTURE -> if (voice.batch || voice.transcript.isEmpty()) {
+                if (voice.batch) "正在听取..." else "正在聆听…"
+            } else ""
+            else -> voice.message
         }
-        VoiceStage.REVIEW -> "确认文字"
-        VoiceStage.WAIT -> voice.message.ifEmpty { "正在识别…" }
-        else -> "语音输入"
-    }
-    Row(Modifier.height(if (compact) 32.dp else 44.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(if (compact) 24.dp else 30.dp)
-            .background(theme.accent.copy(alpha = .12f), RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center) {
-            SIcon(if (review) "check" else "deck_mic", null, if (review) theme.accent else theme.text, 17)
-        }
-        Spacer(Modifier.width(9.dp))
-        Text(title, color = theme.text, fontWeight = FontWeight.Medium, fontSize = 16.sp, modifier = Modifier.weight(1f))
-        if (review) {
-            Text("编辑", Modifier.clickable(onClick = edit)
-                .background(theme.pad, RoundedCornerShape(15.dp)).padding(horizontal = 14.dp, vertical = 5.dp),
-                color = theme.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        } else Text("%02d:%02d".format(voice.seconds / 60, voice.seconds % 60), color = theme.hint, fontSize = 14.sp)
-    }
-    if (review && !compact) {
-        Spacer(Modifier.height(8.dp))
-        Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.edge))
-        Spacer(Modifier.height(12.dp))
-    }
-}
-
-/** 波形紧跟录音标题，最近的音量从中间向两侧展开，长文本单独滚动。 */
-@Composable
-private fun VoiceWave(voice: VoiceInput, theme: KeyboardTheme) {
-    Canvas(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp)) {
-        val levels = voice.levels
-        val color = if (voice.sliding) theme.hint else theme.accent
-        val step = size.width / 49
-        val stroke = minOf(step * .54f, 3.dp.toPx())
-        for (index in -24..24) {
-            val distance = kotlin.math.abs(index)
-            val sample = levels.lastIndex - distance
-            val amplitude = (levels[sample] * 2 + levels[sample - 1]) / 3
-            val fade = 1f - distance / 28f
-            val x = center.x + step * index
-            val h = 1.dp.toPx() + amplitude * size.height * .35f * fade
-            drawLine(color, Offset(x, center.y - h), Offset(x, center.y + h),
-                stroke, StrokeCap.Round, alpha = .32f + .68f * fade)
+        if (status.isNotBlank()) Text(status, color = colors.hint,
+            fontSize = if (recording && !compact) 17.sp else 14.sp, lineHeight = if (compact) 20.sp else 24.sp)
+        if (voice.transcript.isNotEmpty() && !(recording && voice.batch)) {
+            Text(voice.transcript, Modifier.clickable(enabled = review, onClickLabel = "编辑文字", onClick = edit),
+                color = if (recording && voice.sliding) colors.hint else colors.text,
+                fontSize = if (compact) 15.sp else 17.sp, lineHeight = if (compact) 21.sp else 24.sp)
         }
     }
 }
