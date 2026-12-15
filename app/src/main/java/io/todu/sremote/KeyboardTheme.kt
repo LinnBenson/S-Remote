@@ -23,29 +23,29 @@ internal enum class KeyboardTheme(
         Color(0xff435878), blue, Color.White,
     ),
     SAND(
-        "燕麦拿铁", Color(0xffebe3d6), Color(0xfffffbf3), Color(0xfff6efdf), Color(0xffdfcdb6),
-        Color(0xffd1b697), Color(0xffe2d5c4), Color(0xfff5ebdb), Color(0xff38271e),
-        Color(0xff694c37), Color(0xff974b24), Color.White,
+        "杏桃白", Color(0xfff5f1ee), Color(0xfffffefd), Color(0xfffbeee7),
+        Color(0xfff1dcd1), Color(0xffebc6b7), Color(0xffefe2da), Color(0xfffbf3ed),
+        Color(0xff402c2a), Color(0xff745044), Color(0xffb53e27), Color.White,
     ),
     MINT(
-        "薄荷绿", Color(0xffdfefea), Color(0xfff8fffc), Color(0xffedf9f3), Color(0xffc0e3d9),
-        Color(0xff9ed3c4), Color(0xffcce5dc), Color(0xffe9f6f1), Color(0xff113a35),
-        Color(0xff315e54), Color(0xff007463), Color.White,
+        "雨后青", Color(0xffeff4f3), Color.White, Color(0xffe8f4f2),
+        Color(0xffcde5e1), Color(0xffafd6d2), Color(0xffdcebe9), Color(0xffeaf3f1),
+        Color(0xff183539), Color(0xff386161), Color(0xff006c67), Color.White,
     ),
     MIDNIGHT(
-        "深海蓝", Color(0xff10192b), Color(0xff2c405e), Color(0xff263751), Color(0xff1d2c45),
-        Color(0xff374e74), Color(0xff19263d), Color(0xff263b58), Color(0xfff0f6ff),
-        Color(0xffb8cfeb), Color(0xff72c8ff), Color(0xff082746),
+        "极夜蓝", Color(0xff101722), Color(0xff253348), Color(0xff202c3e),
+        Color(0xff304461), Color(0xff3b5476), Color(0xff182333), Color(0xff23354d),
+        Color(0xfff1f6ff), Color(0xffb9cfe8), Color(0xff65e5dc), Color(0xff09292d),
     ),
     IRIS(
-        "暮光紫", Color(0xff211c30), Color(0xff443958), Color(0xff392f4c), Color(0xff30263f),
-        Color(0xff57436f), Color(0xff2e253e), Color(0xff413452), Color(0xfffcf4ff),
-        Color(0xffdec8ef), Color(0xffdbafff), Color(0xff37174c),
+        "星芋紫", Color(0xff191822), Color(0xff322f43), Color(0xff292739),
+        Color(0xff403a56), Color(0xff534869), Color(0xff242132), Color(0xff373148),
+        Color(0xfff9f5ff), Color(0xffd6cbe9), Color(0xffffb7cf), Color(0xff391b2d),
     ),
     OLED(
-        "纯黑", Color.Black, Color(0xff252525), Color(0xff1d1d1d), Color(0xff141414),
-        Color(0xff383838), Color.Black, Color(0xff1c1c1c), Color.White,
-        Color(0xffcecece), Color.White, Color.Black,
+        "曜石黑", Color.Black, Color(0xff212225), Color(0xff191a1c),
+        Color(0xff2c2e32), Color(0xff414348), Color.Black, Color(0xff17181a),
+        Color(0xfffafafa), Color(0xffc8c9ce), Color(0xffffd071), Color(0xff281b04),
     );
 
     val edge get() = if (this == CLOUD) Color(0x16173560) else text.copy(alpha = .11f)

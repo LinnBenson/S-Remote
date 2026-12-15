@@ -401,7 +401,7 @@ private fun KeyFace(
         if (fnLit) {
             Canvas(Modifier.matchParentSize()) {
                 val radius = minOf(2.5.dp.toPx(), size.minDimension * .09f)
-                val inset = radius + 2.dp.toPx()
+                val inset = minOf(radius + 4.dp.toPx(), size.minDimension * .3f)
                 drawCircle(
                     color = if (selected) theme.onAccent else theme.accent,
                     radius = radius,

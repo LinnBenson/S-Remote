@@ -150,7 +150,7 @@ internal class DeckInput(
                     t
                 else null
             if (armed != t) emit(t)
-            holdAt = if (key != null && (key.action != DeckAction.MODIFIER || key.canLatch())) now + holdMs else null
+            holdAt = if (key != null) now + holdMs else null
         } else {
             // 第二根手指按下后，转入组合键、滚动或右键判断。
             flushArmed()
@@ -288,8 +288,8 @@ internal class DeckInput(
         if (mode == Mode.CANDIDATE && cycle.size == 1) {
             when {
                 f.moved -> flushArmed()
-                f.key?.canLatch() == true && now - f.downAt >= holdMs -> {
-                    if (!latched.add(f.key)) latched.remove(f.key)
+                f.key?.action == DeckAction.MODIFIER && now - f.downAt >= holdMs -> {
+                    toggleModifier(f.key)
                 }
                 f.key != null && now - f.downAt >= holdMs -> handleHold(f.key, now, false)
                 else -> solo(f, now)
@@ -363,7 +363,7 @@ internal class DeckInput(
             val f = active.values.singleOrNull()
             if (f?.key != null && !f.moved && (mode == Mode.CANDIDATE || mode == Mode.REPEAT)) {
                 // 长按修饰键后仍允许另一指直接组合，单独松手才保留一次选择。
-                if (f.key.canLatch()) output.keyFeedback() else handleHold(f.key, now, true)
+                if (f.key.action == DeckAction.MODIFIER) output.keyFeedback() else handleHold(f.key, now, true)
                 updateHighlight()
             }
         }
@@ -500,13 +500,21 @@ internal class DeckInput(
         emit(t)
     }
 
+    private fun toggleModifier(key: DeckKey) {
+        if (!latched.add(key)) latched.remove(key)
+    }
+
     private fun tap(key: DeckKey?, feedback: Boolean = true) {
         val k = key ?: return
         when (k.action) {
             DeckAction.KEY,
             DeckAction.MODIFIER -> {
                 if (feedback) output.keyFeedback()
-                if (latched.remove(k)) return
+                // 首个修饰键需要长按，之后轻点即可增减组合，直到按下普通键。
+                if (latched.isNotEmpty() && k.action == DeckAction.MODIFIER) {
+                    toggleModifier(k)
+                    return
+                }
                 if (latched.isEmpty()) {
                     output.key(k.code, true)
                     output.key(k.code, false)
@@ -581,5 +589,3 @@ internal class DeckInput(
 
 private fun DeckKey.isTapDragArea() =
     action == DeckAction.GAP || action == DeckAction.PAD && mouseButton == null
-
-private fun DeckKey.canLatch() = action == DeckAction.MODIFIER && code in 0xA0..0xA5
