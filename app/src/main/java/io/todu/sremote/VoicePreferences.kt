@@ -12,6 +12,7 @@ internal class VoiceOptions(context: Context) {
     val secrets = PasswordStore(context)
     val enabled get() = prefs.getBoolean("enabled", false)
     val confirm get() = prefs.getBoolean("confirm", true)
+    val batch get() = prefs.getBoolean("batch", false)
     val language get() = prefs.getString("language", "").orEmpty()
     val cleanup get() = prefs.getBoolean("cleanup", false)
 }
@@ -25,6 +26,7 @@ internal fun VoicePreferences() {
     var enabled by remember { mutableStateOf(options.enabled) }
     var confirm by remember { mutableStateOf(options.confirm) }
     var cleanup by remember { mutableStateOf(options.cleanup) }
+    var batch by remember { mutableStateOf(options.batch) }
     var language by remember { mutableStateOf(options.language) }
     var configured by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
@@ -43,6 +45,12 @@ internal fun VoicePreferences() {
         DividerLine()
         Setting("xAI API Key", if (configured) "已设置" else "未设置", "lock") { edit = true }
         if (enabled) {
+            DividerLine()
+            val modes = listOf("流式识别", "结束识别")
+            Choice("识别方式", if (batch) modes.last() else modes.first(), "mic", modes, listOf(false, true)) {
+                batch = it
+                prefs.edit().putBoolean("batch", it).apply()
+            }
             val languages = mapOf("" to "自动", "zh" to "中文", "en" to "英语", "ja" to "日语")
             DividerLine()
             Choice("识别语言", languages[language] ?: "自动", "globe", languages.values.toList(), languages.keys.toList()) {
@@ -87,7 +95,7 @@ internal fun VoicePreferences() {
                     OutlinedTextField(value, { value = it }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(), isError = failed)
                     if (failed) Text("密钥保存失败")
-                    Text("启用后，录音将实时发送至 xAI 转写，可能产生费用。")
+                    Text("录音将按所选方式发送至 xAI 转写，可能产生费用。")
                     if (configured) TextButton({ save("") }, enabled = !busy) { Text("移除密钥") }
                 }
             },

@@ -87,7 +87,11 @@ private fun VoiceButton(label: String, theme: KeyboardTheme, modifier: Modifier,
 private fun VoiceHeader(voice: VoiceInput, theme: KeyboardTheme, compact: Boolean, edit: () -> Unit) {
     val review = voice.stage == VoiceStage.REVIEW
     val title = when (voice.stage) {
-        VoiceStage.CAPTURE -> if (voice.sliding) "松开取消" else "正在聆听"
+        VoiceStage.CAPTURE -> when {
+            voice.sliding -> "松开取消"
+            voice.batch -> "正在录音"
+            else -> "正在聆听"
+        }
         VoiceStage.REVIEW -> "确认文字"
         VoiceStage.WAIT -> voice.message.ifEmpty { "正在识别…" }
         else -> "语音输入"

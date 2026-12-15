@@ -42,6 +42,8 @@ internal class VoiceInput(
     var message by mutableStateOf("")
     var sliding by mutableStateOf(false)
     var held by mutableStateOf(false)
+    var batch by mutableStateOf(false)
+        private set
     var seconds by mutableIntStateOf(0)
     var levels by mutableStateOf(FloatArray(48))
     private var job: Job? = null
@@ -73,6 +75,8 @@ internal class VoiceInput(
             return
         }
         cancel()
+        val batchMode = options.batch
+        batch = batchMode
         seconds = 0
         levels = FloatArray(48)
         stage = VoiceStage.CAPTURE
@@ -92,7 +96,7 @@ internal class VoiceInput(
                 val key = withContext(Dispatchers.IO) { options.secrets.readVoiceKey() }
                     ?: throw VoiceProblem("请在设置中重新填写 xAI API Key")
                 val result = withContext(Dispatchers.IO) {
-                    recording.transcribe(key, options.language, { draft ->
+                    recording.transcribe(key, options.language, batchMode, { draft ->
                         launch(Dispatchers.Main) {
                             if (stream === recording) transcript = draft
                         }
