@@ -54,16 +54,19 @@ internal fun BoxWithConstraintsScope.SessionMenu(
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                Modifier.size(if (open) 32.dp else 116.dp, 32.dp)
+                Modifier.size(if (open) 32.dp else 120.dp, 32.dp)
                     .background(dark.copy(alpha = .72f), RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!open) for (offset in listOf(-21, 21)) {
+                if (!open) for (offset in listOf(-20, 20)) {
                     Spacer(Modifier.offset(x = offset.dp).size(1.dp, 16.dp).background(Color.White.copy(alpha = .32f)))
                 }
             }
             if (!open) {
-                FloatingVoiceKey(Modifier.align(Alignment.CenterStart).offset(x = 2.dp).size(buttonHit - 2.dp, buttonHit), voice, settings.haptics, startVoice)
+                FloatingVoiceKey(
+                    Modifier.align(Alignment.CenterStart).size(buttonHit),
+                    voice, settings.haptics, startVoice,
+                )
                 FloatingControl(
                     R.drawable.sr_type, "输入文字", Modifier.size(buttonHit),
                     onType, onDrag = dragControls,

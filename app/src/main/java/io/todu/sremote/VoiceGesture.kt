@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,9 +82,9 @@ internal fun FloatingVoiceKey(
                     haptics.effect?.let { view.performHapticFeedback(it) }
                 }
             }
-        },
+        }.padding(start = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        SIcon("deck_mic", "语音输入", Color.White, 17)
+        SIcon("mic", "语音输入", Color.White, 16)
     }
 }

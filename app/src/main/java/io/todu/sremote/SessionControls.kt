@@ -38,13 +38,11 @@ internal fun FloatingControl(
     desc: String,
     modifier: Modifier,
     onToggle: () -> Unit,
-    onDragStarted: () -> Unit = {},
     iconOffset: Dp = 0.dp,
     onDrag: (Offset) -> Unit,
 ) {
     val toggle by rememberUpdatedState(onToggle)
     val drag by rememberUpdatedState(onDrag)
-    val dragStarted by rememberUpdatedState(onDragStarted)
     val hapticView = LocalView.current
     var dragging by remember { mutableStateOf(false) }
     Box(
@@ -60,45 +58,38 @@ internal fun FloatingControl(
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     down.consume()
-                    // 按触摸事件的时间判断长按，避免界面卡顿把轻触误判成拖动。
-                    var movedTooSoon = false
+                    // 静止按住时没有移动事件，按下时就安排反馈，提前抬手或滑出则撤销。
+                    val deadline = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+                    val ready = Runnable {
+                        if (!dragging) {
+                            dragging = true
+                            hapticView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        }
+                    }
+                    val handler = hapticView.handler
+                    handler?.postAtTime(ready, deadline)
                     try {
                         while (true) {
-                            val c =
-                                awaitPointerEvent().changes.firstOrNull { it.id == down.id }
-                                    ?: break
+                            val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                             if (c.isConsumed) break
-                            val heldLongEnough =
-                                c.uptimeMillis - down.uptimeMillis >=
-                                    viewConfiguration.longPressTimeoutMillis
                             if (!c.pressed) {
                                 c.consume()
-                                if (!movedTooSoon && !dragging && !heldLongEnough) toggle()
+                                if (!dragging && c.uptimeMillis < deadline) toggle()
                                 break
                             }
-                            if (!heldLongEnough) {
-                                if (
-                                    (c.position - down.position).getDistance() >
-                                        viewConfiguration.touchSlop
-                                )
-                                    movedTooSoon = true
+                            if (!dragging && c.uptimeMillis < deadline) {
+                                if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) break
                                 continue
                             }
-                            if (movedTooSoon) continue
+                            if (!dragging) ready.run()
                             val delta = c.position - c.previousPosition
                             if (delta != Offset.Zero) {
-                                if (!dragging) {
-                                    dragging = true
-                                    hapticView.performHapticFeedback(
-                                        HapticFeedbackConstants.LONG_PRESS
-                                    )
-                                    dragStarted()
-                                }
                                 c.consume()
                                 drag(delta)
                             }
                         }
                     } finally {
+                        handler?.removeCallbacks(ready)
                         dragging = false
                     }
                 }
