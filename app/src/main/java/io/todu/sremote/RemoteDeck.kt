@@ -65,11 +65,23 @@ internal fun RemoteDeck(
     capsLocked: Boolean = false,
     voice: VoiceInput? = null,
     startVoice: () -> Unit = {},
+    vnc: Boolean = false,
 ) {
     val beginVoice by rememberUpdatedState(startVoice)
     val haptics by rememberUpdatedState(settings.haptics)
     val currentOutput by rememberUpdatedState(output)
-    val rows = remember(fn) { DeckLayout.rows(fn) }
+    val rows = remember(fn, vnc) {
+        val base = DeckLayout.rows(fn)
+        if (!vnc) base else base.map { row ->
+            row.map { key ->
+                when (key.code) {
+                    0x5B -> key.copy(label = "Cmd")
+                    0xA4 -> key.copy(label = "Opt")
+                    else -> key
+                }
+            }
+        }
+    }
     val keys = remember(rows) { rows.flatten() }
     val liveRows by rememberUpdatedState(rows)
     var pressed by remember { mutableStateOf(emptySet<DeckKey>()) }

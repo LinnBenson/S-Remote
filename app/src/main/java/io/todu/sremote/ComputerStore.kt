@@ -15,6 +15,17 @@ class ComputerStore(context: Context) {
         prefs.edit().putString("list", a.toString()).apply()
     }
     private fun encode(c: Computer) = JSONObject().apply {
+        put("vnc", c.vnc)
+        if (c.vnc) {
+            put("vncArea", c.vncArea.name)
+            put("vncWheel", c.vncWheel)
+            put("vncResize", c.vncResize)
+            put("vncLowColor", c.vncLowColor)
+            put("vncX", c.vncRegion.x)
+            put("vncY", c.vncRegion.y)
+            put("vncW", c.vncRegion.width)
+            put("vncH", c.vncRegion.height)
+        }
         put("symbol", c.symbol.name)
         put("tint", c.tint.name)
         if (c.zoomByLayout.isNotEmpty()) {
@@ -59,19 +70,25 @@ class ComputerStore(context: Context) {
         put("cache",c.bitmapCache); put("effects",c.effects); put("zoom",c.initialZoom.toDouble()); c.keyboardFraction?.let{put("keyboardFraction",it.toDouble())}; put("keyboardFn",c.keyboardFn)
     }
     private fun decode(o: JSONObject) = Computer(
+        vnc = o.optBoolean("vnc"),
+        vncArea = VncArea.entries.firstOrNull { it.name == o.optString("vncArea") } ?: VncArea.FIRST,
+        vncRegion = VncRegion(o.optInt("vncX"), o.optInt("vncY"), o.optInt("vncW", 1920), o.optInt("vncH", 1080)),
+        vncWheel = o.optInt("vncWheel", 3).coerceIn(1, 8),
+        vncResize = o.optBoolean("vncResize"),
+        vncLowColor = o.optBoolean("vncLowColor"),
         id=o.getString("id"), name=o.optString("name"), host=o.optString("host"), port=o.optInt("port",3389), username=o.optString("username"),
         width=o.takeUnless { it.isNull("width") }?.getInt("width"), height=o.takeUnless { it.isNull("height") }?.getInt("height"),
         colorDepth=o.takeUnless { it.isNull("depth") }?.getInt("depth"), encoder=Encoder.valueOf(o.optString("encoder","AUTO")),
         clipboard=ClipboardMode.valueOf(o.optString("clipboard","OFF")), audio=AudioMode.valueOf(o.optString("audio","OFF")),
         mic=o.optBoolean("mic"), network=Network.valueOf(o.optString("network","AUTO")), bitmapCache=o.optBoolean("cache",true),
-        effects=o.optBoolean("effects"), initialZoom=o.optDouble("zoom",1.0).toFloat(),
+        effects=o.optBoolean("effects"), initialZoom=o.optDouble("zoom",1.0).toFloat().coerceIn(localZoomRange),
         symbol = ComputerSymbol.entries.firstOrNull { it.name == o.optString("symbol") } ?: ComputerSymbol.DESKTOP,
         tint = ComputerTint.entries.firstOrNull { it.name == o.optString("tint") } ?: ComputerTint.BLUE,
         zoomByLayout = buildMap {
             val zooms = o.optJSONObject("zooms") ?: return@buildMap
             for (layout in KeyboardViewport.entries) {
                 val value = zooms.optDouble(layout.name).toFloat()
-                if (value in 1f..4f) put(layout, value)
+                if (value in localZoomRange) put(layout, value)
             }
         },
         mouseLayouts = buildSet {

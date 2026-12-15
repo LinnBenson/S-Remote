@@ -1,9 +1,8 @@
 package io.todu.sremote
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.delay
@@ -21,7 +20,7 @@ internal fun SessionIme(
     setMode: (KeyboardMode) -> Unit,
 ) {
     val view = desktop ?: return
-    val window = (LocalContext.current as? Activity)?.window ?: return
+    val window = LocalActivity.current?.window ?: return
     if (!visible || state != LinkState.CONNECTED || mode != KeyboardMode.SYSTEM) return
 
     DisposableEffect(view, window, session) {

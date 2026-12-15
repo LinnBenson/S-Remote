@@ -13,7 +13,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 internal fun Computer.credentialIdentity(): String =
     listOf(
-            id,
+            if (vnc) "vnc:$id" else id,
             host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT),
             port.toString(),
             username.trim(),
@@ -116,5 +116,5 @@ internal class PasswordStore(
 /** 只有用户名有效且密码可解密时才跳过首次登录提示。 */
 internal fun savedLogin(profile: Computer, password: String?): Pair<String, String>? {
     val user = profile.username.trim()
-    return if (user.isNotEmpty() && !password.isNullOrEmpty()) user to password else null
+    return if ((profile.vnc || user.isNotEmpty()) && !password.isNullOrEmpty()) user to password else null
 }

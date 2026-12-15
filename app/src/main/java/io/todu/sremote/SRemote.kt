@@ -68,16 +68,20 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
         config.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
     )
     val device = devices.firstOrNull { it.id == candidate?.id } ?: candidate
-    val inner = device?.usesInner(layout) == true
+    val vnc = device?.vnc == true
+    val resize = !vnc || device?.vncResize == true
+    val inner = resize && device?.usesInner(layout) == true
     SessionScreen(
         session,
         fold,
+        vnc,
+        resize,
         device?.zoomByLayout?.get(layout)
-            ?: if (device?.adaptiveFill == AdaptiveFill.OFF) device.initialZoom else 1f,
-        device?.adaptiveFill ?: AdaptiveFill.OFF,
-        device?.forScreen(inner)?.liveSize() ?: LiveResolution.Automatic,
+            ?: if (device != null && (vnc || device.adaptiveFill == AdaptiveFill.OFF)) device.initialZoom else 1f,
+        if (resize) device?.adaptiveFill ?: AdaptiveFill.OFF else AdaptiveFill.OFF,
+        device?.takeIf { resize }?.forScreen(inner)?.liveSize() ?: LiveResolution.Automatic,
         inner,
-        device?.innerResolution?.enabled == true,
+        resize && device?.innerResolution?.enabled == true,
         layout,
         device?.keyboardHeights?.get(layout) ?: device?.keyboardFraction,
         mouse = device?.mouseLayouts?.contains(layout) == true,
@@ -97,7 +101,12 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
             }
         },
         saveKeyboardFn = { enabled -> storeSessionPreference { it.copy(keyboardFn = enabled) } },
-        saveLiveResolution = { choice -> storeSessionPreference { it.updateScreen(inner, choice) } },
+        saveLiveResolution = { choice ->
+            storeSessionPreference {
+                val updated = it.updateScreen(inner, choice)
+                if (vnc) updated.copy(vncResize = true, adaptiveFill = if (resize) it.adaptiveFill else AdaptiveFill.OFF) else updated
+            }
+        },
         start = { w, h ->
             val p = candidate
             val key = auth
@@ -369,13 +378,13 @@ private fun ComputerState.Dialogs(session: RdpSession) {
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("取消") } },
         )
     if (candidate != null && screen != "session") {
-        Credentials(candidate!!.username, onCancel = { candidate = null }) { u, p ->
+        Credentials(candidate!!.username, vnc = candidate!!.vnc, onCancel = { candidate = null }) { u, p ->
             auth = u to p
             screen = "session"
         }
     }
     if (screen == "session" && reenterAuth)
-        Credentials(candidate?.username.orEmpty(), onCancel = { reenterAuth = false }) { u, p ->
+        Credentials(candidate?.username.orEmpty(), vnc = candidate?.vnc == true, onCancel = { reenterAuth = false }) { u, p ->
             reenterAuth = false
             session.retryWithCredentials(u, p)
         }

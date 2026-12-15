@@ -35,7 +35,7 @@ internal fun transcriptionRequest(key: String, language: String, audio: ByteStri
 internal class VoiceProblem(val reason: String) : IOException(reason)
 
 /** 每次听写独占录音状态，只有流式识别会在录音时建立连接。 */
-internal class VoiceStream {
+internal class VoiceStream(private val vnc: Boolean) {
     @Volatile var finished = false
     private val ready = CompletableDeferred<Unit>()
     private val result = CompletableDeferred<String>()
@@ -147,7 +147,7 @@ internal class VoiceStream {
         val pcm = AudioFormat.ENCODING_PCM_16BIT
         val samples = ByteArray(1600)
         // 只在本机实际采集时占用麦克风，网络握手和最终识别均不延长暂停。
-        microphone.capture {
+        microphone.capture(pauseSharing = !vnc) {
             currentCoroutineContext().ensureActive()
             val recorder = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, mono, pcm,
                 maxOf(12800, AudioRecord.getMinBufferSize(SAMPLE_RATE, mono, pcm)))

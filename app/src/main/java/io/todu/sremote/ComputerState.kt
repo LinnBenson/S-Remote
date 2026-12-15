@@ -78,7 +78,11 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
         if (error != null) return
         val keepsExisting = originalCredential == editing.credentialIdentity()
         if (rememberPassword) {
-            if (editing.username.isBlank()) {
+            if (editing.vnc && passwordDraft.isNotEmpty() && !validVncPassword(passwordDraft)) {
+                formError = vncPasswordHint
+                return
+            }
+            if (!editing.vnc && editing.username.isBlank()) {
                 formError = "保存密码前请填写用户名。"
                 return
             }

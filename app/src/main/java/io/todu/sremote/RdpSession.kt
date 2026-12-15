@@ -100,6 +100,7 @@ class RdpSession(app: Application) :
             { if (instance == 0L || intentional) null else frame },
             ::repaint,
         )
+    @Volatile private var vnc: VncClient? = null
     @Volatile private var instance = 0L
     @Volatile private var intentional = false
     @Volatile private var reconnectingHandle = 0L
@@ -116,12 +117,15 @@ class RdpSession(app: Application) :
     @Volatile private var lastResizeRequest: Pair<Int, Int>? = null
     @Volatile private var innerScreen = false
     private var screenResizePending = false
+    private val _vncResizable = MutableStateFlow(false)
+    val vncResizable = _vncResizable.asStateFlow()
     private val _liveResizeBusy = MutableStateFlow(false)
     val liveResizeBusy = _liveResizeBusy.asStateFlow()
 
     /** 窗口变化会取消上一次等待。发送成功不代表远端已经切换尺寸。 */
     suspend fun resizeDesktop(w: Int, h: Int, inner: Boolean): Boolean {
         val computer = profile?.forScreen(inner) ?: return true
+        if (computer.vnc && (!computer.vncResize || !_vncResizable.value)) return true
         if (_liveResizeBusy.value || !active() || w <= 0 || h <= 0) return true
         // 换屏后以稳定的新视口为固定轴基准，手动尺寸只在换屏时重新请求。
         if (innerScreen != inner) {
@@ -129,16 +133,18 @@ class RdpSession(app: Application) :
             dims = w to h
             screenResizePending = true
         }
-        if (!screenResizePending && computer.width != null && computer.adaptiveFill == AdaptiveFill.OFF) return true
+        if (!computer.vnc && !screenResizePending && computer.width != null && computer.adaptiveFill == AdaptiveFill.OFF) return true
         val target = computer.desktopSize(w, h, dims)
         val id = instance
+        val client = vnc
         // 快速展开后又折回时，旧请求可能还在路上，即便当前尺寸相同也要覆盖它。
         val superseded = lastResizeRequest?.let { it != target } == true
         val result = applyMonitoredSize(
             target,
             remoteResolution,
             { size ->
-                val sent = LibFreeRDP.sendMonitorLayout(id, size.first, size.second)
+                val sent = client?.requestSize(size.first, size.second)
+                    ?: (id != 0L && LibFreeRDP.sendMonitorLayout(id, size.first, size.second))
                 if (sent) lastResizeRequest = size
                 sent
             },
@@ -146,6 +152,11 @@ class RdpSession(app: Application) :
             superseded = superseded,
         )
         if (result == LiveResizeResult.APPLIED && id == instance) screenResizePending = false
+        // 不重复向拒绝调节尺寸的 VNC 服务端发送同一请求。
+        if (client != null) {
+            if (client === vnc && result != LiveResizeResult.APPLIED) lastResizeRequest = null
+            return true
+        }
         return result == LiveResizeResult.APPLIED || id != instance || !active()
     }
 
@@ -155,8 +166,12 @@ class RdpSession(app: Application) :
         inner: Boolean,
     ): LiveResizeResult {
         val id = instance
-        if (id == 0L || !active() || _liveResizeBusy.value) return LiveResizeResult.UNAVAILABLE
-        val updated = profile?.updateScreen(inner, choice) ?: return LiveResizeResult.UNAVAILABLE
+        val client = vnc
+        if (client != null && !_vncResizable.value) return LiveResizeResult.UNAVAILABLE
+        if (!active() || _liveResizeBusy.value) return LiveResizeResult.UNAVAILABLE
+        val current = profile ?: return LiveResizeResult.UNAVAILABLE
+        val base = if (current.vnc && !current.vncResize) current.copy(adaptiveFill = AdaptiveFill.OFF) else current
+        val updated = base.updateScreen(inner, choice)
         val computer = updated.forScreen(inner)
         if (choice is LiveResolution.Manual && manualSizeError(choice.width, choice.height, computer.adaptiveFill) != null)
             return LiveResizeResult.INVALID
@@ -174,14 +189,16 @@ class RdpSession(app: Application) :
                         val sent =
                             id == instance &&
                                 active() &&
-                                LibFreeRDP.sendMonitorLayout(id, pair.first, pair.second)
+                                client === vnc &&
+                                (client?.requestSize(pair.first, pair.second)
+                                    ?: (id != 0L && LibFreeRDP.sendMonitorLayout(id, pair.first, pair.second)))
                         if (sent) lastResizeRequest = pair
                         sent
                     },
                 )
-            if (id != instance || !active()) return LiveResizeResult.UNAVAILABLE
+            if (id != instance || client !== vnc || !active()) return LiveResizeResult.UNAVAILABLE
             if (result == LiveResizeResult.APPLIED) {
-                profile = updated
+                profile = if (client == null) updated else updated.copy(vncResize = true)
                 if (innerScreen != inner) dims = view
                 innerScreen = inner
                 screenResizePending = false
@@ -216,9 +233,8 @@ class RdpSession(app: Application) :
         if (down) inputRevision++
         val id = instance
         val ok =
-            id != 0L &&
-                _state.value == LinkState.CONNECTED &&
-                LibFreeRDP.sendKeyEvent(id, vk, down) // 实体按键发送扫描码，文本输入另走 Unicode 通道。
+            _state.value == LinkState.CONNECTED &&
+                (vnc?.key(vk, down) ?: (id != 0L && LibFreeRDP.sendKeyEvent(id, vk, down)))
         if (ok && down && vk == VK_CAPITAL) _capsLocked.update { !it }
         if (!ok && active()) notifyInput(keyboardSendError)
         ok
@@ -226,7 +242,7 @@ class RdpSession(app: Application) :
 
     private val buttons = PointerButtons { right, down ->
         if (down) inputRevision++
-        LibFreeRDP.sendCursorEvent(
+        vnc?.button(mouseX.roundToInt(), mouseY.roundToInt(), right, down) ?: LibFreeRDP.sendCursorEvent(
             instance, mouseX.roundToInt(), mouseY.roundToInt(), rdpPointerButtonFlags(right, down)
         )
     }
@@ -263,7 +279,7 @@ class RdpSession(app: Application) :
                 id == instance &&
                     text != lastClipboard &&
                     text.length <= MAX_CLIPBOARD_CHARS &&
-                    LibFreeRDP.sendClipboardData(id, text)
+                    (vnc?.clipboard(text) ?: LibFreeRDP.sendClipboardData(id, text))
             )
                 lastClipboard = text
         }
@@ -285,7 +301,7 @@ class RdpSession(app: Application) :
         micAllowed: Boolean,
         inner: Boolean = false,
     ) {
-        if (instance != 0L) return
+        if (instance != 0L || vnc != null) return
         profile = p
         innerScreen = inner
         screenResizePending = false
@@ -295,7 +311,7 @@ class RdpSession(app: Application) :
         microphone = micAllowed
         synchronized(frameLock) {
             frame = null
-            scheduler.resetLocked(p.frameRefresh)
+            scheduler.resetLocked(if (p.vnc) FrameRefresh.REALTIME else p.frameRefresh)
         }
         remotePointer = RemotePointer(null)
         pointerFollowsViewport = false
@@ -317,7 +333,7 @@ class RdpSession(app: Application) :
     }
 
     private fun connect() {
-        val p = profile?.forScreen(innerScreen) ?: return
+        val p = profile?.let { if (it.vnc) it else it.forScreen(innerScreen) } ?: return
         if (instance != 0L || _state.value == LinkState.CONNECTING) return
         recovery.stop()
         error.value = ""
@@ -328,6 +344,10 @@ class RdpSession(app: Application) :
         _state.value = LinkState.CONNECTING
         timing.start()
         val attempt = ++generation
+        if (p.vnc) {
+            connectVnc(p)
+            return
+        }
         val size = dims
         val mic = microphone
         viewModelScope.launch(Dispatchers.IO) {
@@ -348,6 +368,86 @@ class RdpSession(app: Application) :
                 } else startPrepared(prepared)
             }
         }
+    }
+
+    private fun connectVnc(p: Computer) {
+        val client = VncClient()
+        vnc = client
+        _capsLocked.value = false
+        val password = savedCredentials?.second.orEmpty()
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching {
+                client.run(p, password, visibility,
+                    resize = { area, supported, changed ->
+                        synchronized(frameLock) {
+                            if (vnc === client) {
+                                if (changed) setFrameSize(area.width, area.height, false)
+                                _vncResizable.value = supported
+                            }
+                        }
+                    },
+                    paint = { x, y, w, h, pixels ->
+                        synchronized(frameLock) {
+                            if (vnc === client) frame?.setPixels(pixels, 0, w, x, y, w, h)
+                        }
+                    },
+                    clipboard = if (canReceiveClipboard(p.clipboard)) {
+                        { data -> receiveClipboard(0L, client, data) }
+                    } else null,
+                    connected = {
+                        main.post {
+                            if (vnc === client) {
+                                timing.connected()
+                                recovery.watch()
+                                _state.value = LinkState.CONNECTED
+                                updateClipboardListener()
+                            }
+                        }
+                    },
+                    present = {
+                        if (vnc === client) {
+                            timing.firstFrame()
+                            if (visible && graphicsPending.compareAndSet(false, true)) repaint()
+                        }
+                    },
+                )
+            }.exceptionOrNull()
+            main.post {
+                // 旧连接的读线程可能晚于下一次登录退出。
+                if (vnc !== client) return@post
+                error.value = when (failure) {
+                    is VncFailure -> failure.message.orEmpty()
+                    is java.net.SocketTimeoutException -> "VNC 连接超时。"
+                    else -> "VNC 连接中断，请检查网络和远端屏幕共享设置。"
+                }
+                if (_state.value == LinkState.CONNECTED && failure !is VncFailure)
+                    recovery.afterDisconnect()
+                else recovery.stop()
+                clearVnc(client, LinkState.FAILED)
+            }
+        }
+    }
+
+    private fun clearVnc(client: VncClient, state: LinkState) {
+        synchronized(frameLock) {
+            vnc = null
+            _vncResizable.value = false
+        }
+        client.close()
+        lastClipboard = null
+        updateClipboardListener()
+        keys.releaseAll(notifyRemote = false)
+        buttons.clear()
+        _inputEpoch.update { it + 1 }
+        inputNotice.value = null
+        synchronized(frameLock) {
+            frame = null
+            scheduler.resetLocked()
+        }
+        _remoteResolution.value = null
+        beginDraw()
+        _state.value = state
+        repaint()
     }
 
     private fun startPrepared(prepared: ConnectionPreparation) {
@@ -387,6 +487,10 @@ class RdpSession(app: Application) :
         certAnswer?.complete(0)
         authAnswer?.complete(null)
         releaseKeys()
+        vnc?.let {
+            clearVnc(it, LinkState.CLOSED)
+            return
+        }
         val id = instance
         if (id != 0L) LibFreeRDP.cancelConnection(id) else _state.value = LinkState.CLOSED
     }
@@ -655,10 +759,13 @@ class RdpSession(app: Application) :
         if (drawNow && visible && graphicsPending.compareAndSet(false, true)) repaint()
     }
 
-    override fun OnRemoteClipboardChanged(id: Long, data: String) {
+    override fun OnRemoteClipboardChanged(id: Long, data: String) =
+        receiveClipboard(id, null, data)
+
+    private fun receiveClipboard(id: Long, client: VncClient?, data: String) {
         val epoch = foregroundEpoch
         if (
-            id != instance ||
+            id != instance || client !== vnc ||
                 !clipboardForeground ||
                 !active() ||
                 !canReceiveClipboard(profile?.clipboard) ||
@@ -668,7 +775,7 @@ class RdpSession(app: Application) :
         main.post {
             if (
                 !clipboardForeground ||
-                    epoch != foregroundEpoch ||
+                    epoch != foregroundEpoch || client !== vnc ||
                     id != instance ||
                     !active() ||
                     !canReceiveClipboard(profile?.clipboard) ||
@@ -720,7 +827,7 @@ class RdpSession(app: Application) :
 
     override fun OnRailMonitoredDesktop(ids: LongArray, id: Long) = Unit
 
-    private fun active() = instance != 0L && !intentional && _state.value == LinkState.CONNECTED
+    private fun active() = (instance != 0L || vnc != null) && !intentional && _state.value == LinkState.CONNECTED
 
     fun tapKey(code: Int) {
         deckKey(code, true)
@@ -745,7 +852,7 @@ class RdpSession(app: Application) :
     }
 
     fun releaseKeys() {
-        buttons.release(sendNow = instance != 0L && _state.value == LinkState.CONNECTED)
+        buttons.release(sendNow = (instance != 0L || vnc != null) && _state.value == LinkState.CONNECTED)
         when (_state.value) {
             LinkState.CONNECTED -> keys.releaseAll(notifyRemote = true)
             LinkState.RECONNECTING -> keys.retainReleasesForReconnect()
@@ -791,7 +898,7 @@ class RdpSession(app: Application) :
         // 避免语音中的换行在终端或聊天窗口被当成回车。
         val line = value.replace(Regex("[\r\n\t]+"), " ").trim()
         if (line.length > 4096) return "文字过长，请分段输入"
-        if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
+        if (vnc == null && !LibFreeRDP.isUnicodeInputSupported(instance)) {
             val id = instance
             val revision = inputRevision
             return pasteVoice(line, keys, { LibFreeRDP.sendClipboardData(id, it) }, {
@@ -814,6 +921,7 @@ class RdpSession(app: Application) :
             notifyInput("文本过长，请分段输入")
             return false
         }
+        vnc?.let { return it.text(text) }
         if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
             if (!canTypeAsKeys(text)) offerRemoteCopy(text)
             else if (!keys.typeAscii(text, _capsLocked.value)) notifyInput(keyboardSendError)
@@ -848,7 +956,7 @@ class RdpSession(app: Application) :
         val changedMode = pointerFollowsViewport != follow
         pointerFollowsViewport = follow
         if (!changedMode && px == oldX && py == oldY) return
-        LibFreeRDP.sendCursorEvent(instance, px, py, 0x0800)
+        vnc?.pointer(px, py) ?: LibFreeRDP.sendCursorEvent(instance, px, py, 0x0800)
         repaint()
     }
 
@@ -864,8 +972,19 @@ class RdpSession(app: Application) :
     fun scroll(down: Boolean) = scrollDeck(if (down) DeckScroll.DOWN else DeckScroll.UP)
 
     internal fun scrollDeck(direction: DeckScroll) {
+        if (!active()) return
+        vnc?.let {
+            val bit = when (direction) {
+                DeckScroll.UP -> 8
+                DeckScroll.DOWN -> 16
+                DeckScroll.LEFT -> 32
+                DeckScroll.RIGHT -> 64
+            }
+            it.pointer(mouseX.roundToInt(), mouseY.roundToInt(), bit)
+            return
+        }
         // 发送前由 FreeRDP 检查服务端是否支持横向滚动。
-        if (active()) LibFreeRDP.sendCursorEvent(instance, 0, 0, rdpWheelFlags(direction))
+        LibFreeRDP.sendCursorEvent(instance, 0, 0, rdpWheelFlags(direction))
     }
 
     override fun onCleared() {

@@ -68,6 +68,12 @@ data class Computer(
     val name: String = "",
     val host: String = "",
     val port: Int = 3389,
+    val vnc: Boolean = false,
+    val vncArea: VncArea = VncArea.FIRST,
+    val vncRegion: VncRegion = VncRegion(0, 0, 1920, 1080),
+    val vncWheel: Int = 3,
+    val vncResize: Boolean = false,
+    val vncLowColor: Boolean = false,
     val username: String = "",
     val width: Int? = null,
     val height: Int? = null,
@@ -128,6 +134,9 @@ data class Computer(
         )
             return "请输入主机名或 IP 地址，不要附带端口或路径"
         if (port !in 1..65535) return "端口须在 1–65535 之间"
+        if (vnc && vncArea == VncArea.CUSTOM && !vncRegion.fits(65535, 65535))
+            return "请检查显示区域的起点、宽度和高度"
+        if (vnc && !vncResize) return null
         sizeError(width, height)?.let { return it }
         if (innerResolution.enabled) {
             sizeError(innerResolution.width, innerResolution.height)?.let { return "内屏分辨率：$it" }
@@ -139,7 +148,7 @@ data class Computer(
     private fun sizeError(width: Int?, height: Int?): String? {
         // 独立配置需要在会话中动态切换，两块屏都要符合显示控制通道的尺寸限制。
         if (width != null && height != null) {
-            if (innerResolution.enabled) return manualSizeError(width, height, adaptiveFill)
+            if (vnc || innerResolution.enabled) return manualSizeError(width, height, adaptiveFill)
             // 普通配置沿用原有尺寸范围，固定轴由 fit 在发起请求前规范化。
             if (adaptiveFill != AdaptiveFill.OFF) {
                 val axis = if (adaptiveFill == AdaptiveFill.WIDTH) width else height
@@ -229,10 +238,7 @@ data class Computer(
             .toTypedArray()
 }
 
-internal val zoomLevels = listOf(1f, 1.25f, 1.5f, 1.75f, 2f)
-
-internal fun zoomLevelLabel(value: Float): String =
-    if (value == 1f) "铺满" else "${value.toString().removeSuffix(".0")}×"
+internal val localZoomRange = .5f..4f
 
 internal fun autoDesktopSize(w: Int, h: Int): Pair<Int, Int> {
     val sourceW = w.coerceAtLeast(1).toDouble()
@@ -282,8 +288,7 @@ internal fun remoteViewTransform(
     panY: Float,
     showEntireAtBase: Boolean,
 ): DesktopTransform =
-    if (showEntireAtBase && zoom <= 1.001f) DesktopTransform.contain(w, h, remoteW, remoteH)
-    else DesktopTransform.cover(w, h, remoteW, remoteH, zoom, panX, panY)
+    DesktopTransform.scaled(w, h, remoteW, remoteH, zoom, panX, panY, showEntireAtBase)
 
 data class DesktopTransform(
     val scale: Float,
@@ -311,37 +316,21 @@ data class DesktopTransform(
     }
 
     companion object {
-        fun contain(w: Int, h: Int, sourceW: Int, sourceH: Int): DesktopTransform {
-            require(w > 0 && h > 0 && sourceW > 0 && sourceH > 0)
-            val scale = minOf(w.toFloat() / sourceW, h.toFloat() / sourceH)
-            return DesktopTransform(
-                scale,
-                (w - sourceW * scale) / 2f,
-                (h - sourceH * scale) / 2f,
-                sourceW,
-                sourceH,
-            )
-        }
-
-        fun cover(
-            w: Int,
-            h: Int,
-            sourceW: Int,
-            sourceH: Int,
-            zoom: Float = 1f,
-            panX: Float = 0f,
-            panY: Float = 0f,
+        // 整个缩放区间沿用同一个基准，避免刚超过 1× 时画面突然跳到铺满。
+        fun scaled(
+            w: Int, h: Int, sourceW: Int, sourceH: Int,
+            zoom: Float, panX: Float, panY: Float, showEntire: Boolean,
         ): DesktopTransform {
             require(w > 0 && h > 0 && sourceW > 0 && sourceH > 0)
-            val scale = max(w.toFloat() / sourceW, h.toFloat() / sourceH) * zoom.coerceIn(1f, 4f)
-            val dx = (sourceW * scale - w).coerceAtLeast(0f)
-            val dy = (sourceH * scale - h).coerceAtLeast(0f)
+            val sx = w.toFloat() / sourceW
+            val sy = h.toFloat() / sourceH
+            val base = if (showEntire) minOf(sx, sy) else max(sx, sy)
+            val scale = base * zoom.coerceIn(localZoomRange)
+            fun position(space: Float, pan: Float): Float =
+                if (space >= 0f) space / 2 else (space / 2 + pan).coerceIn(space, 0f)
             return DesktopTransform(
-                scale,
-                (-dx / 2 + panX).coerceIn(-dx, 0f),
-                (-dy / 2 + panY).coerceIn(-dy, 0f),
-                sourceW,
-                sourceH,
+                scale, position(w - sourceW * scale, panX), position(h - sourceH * scale, panY),
+                sourceW, sourceH,
             )
         }
     }

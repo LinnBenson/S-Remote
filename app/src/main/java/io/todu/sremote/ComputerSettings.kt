@@ -45,6 +45,18 @@ internal fun ComputerState.ComputerForm(requestMic: () -> Unit) {
 private fun ComputerState.ConnectionFields() {
     GroupName("电脑")
     Group {
+        Choice("协议", if (editing.vnc) "VNC" else "RDP", "monitor",
+            listOf("RDP", "VNC"), listOf(false, true)) { vnc ->
+            if (editing.vnc != vnc) {
+                passwordDraft = ""
+                rememberPassword = false
+                editing = editing.copy(
+                    vnc = vnc, vncResize = false, username = "", port = if (vnc) 5900 else 3389,
+                    clipboard = ClipboardMode.OFF, mic = false, audio = AudioMode.OFF,
+                )
+            }
+        }
+        DividerLine()
         AppearanceRow(editing) { editing = it }
         DividerLine()
         Field("名称", editing.name) { editing = editing.copy(name = it) }
@@ -61,10 +73,13 @@ private fun ComputerState.ConnectionFields() {
             }
         }
     }
+    if (editing.vnc) Note("VNC 画面和输入未加密，仅在可信局域网或 VPN 中使用。")
     GroupName("登录")
     Group {
-        Field("用户名", editing.username) { editing = editing.copy(username = it) }
-        DividerLine()
+        if (!editing.vnc) {
+            Field("用户名", editing.username) { editing = editing.copy(username = it) }
+            DividerLine()
+        }
         ToggleRow("保存密码", rememberPassword, null) { enabled ->
             rememberPassword = enabled
             if (!enabled) passwordDraft = ""
@@ -75,7 +90,7 @@ private fun ComputerState.ConnectionFields() {
                 passwordDraft,
                 { passwordDraft = it },
                 Modifier.fillMaxWidth(),
-                label = { Text("密码") },
+                label = { Text(if (editing.vnc) "VNC 密码" else "密码") },
                 placeholder = {
                     Text(
                         if (originalCredential == editing.credentialIdentity()) "已保存，留空保留"
@@ -98,21 +113,23 @@ private fun ComputerState.ConnectionFields() {
 @Composable
 private fun ComputerState.DesktopOptions(requestMic: () -> Unit) {
     GroupName("显示")
+    if (editing.vnc) {
+        VncDisplayOptions()
+        Group {
+            Choice("画面刷新", editing.frameRefresh.label, "monitor",
+                FrameRefresh.entries.map { it.label }, FrameRefresh.entries) {
+                editing = editing.copy(frameRefresh = it)
+            }
+        }
+        GroupName("设备共享")
+        Group {
+            Setting("剪贴板", clipName(editing.clipboard), "clipboard") { screen = "clipboard" }
+        }
+        return
+    }
     Group {
         Setting("远端分辨率", editing.resolution(), "monitor") { screen = "resolution" }
         DividerLine()
-        if (editing.adaptiveFill == AdaptiveFill.OFF) {
-            Choice(
-                "本地缩放",
-                zoomLevelLabel(editing.initialZoom),
-                "expand",
-                zoomLevels.map(::zoomLevelLabel),
-                zoomLevels,
-            ) {
-                editing = editing.copy(initialZoom = it, zoomByLayout = emptyMap())
-            }
-            DividerLine()
-        }
         Setting("画面与性能", icon = "sliders") { screen = "quality" }
     }
     GroupName("设备共享")
@@ -277,7 +294,6 @@ internal fun QualitySettings(editing: Computer, update: (Computer) -> Unit, avc:
             update(editing.copy(frameRefresh = it))
         }
     }
-    Note("限制本地画面刷新不减少远端流量，也不限制鼠标和键盘。设置在下次连接时生效。")
 }
 
 @Composable
@@ -342,6 +358,7 @@ internal fun ClipboardSettings(editing: Computer, update: (Computer) -> Unit) {
             RadioRow(clipName(c), editing.clipboard == c) { update(editing.copy(clipboard = c)) }
         }
     }
+    if (editing.vnc) Note("传统 VNC 剪贴板仅支持 Latin-1 文本，无法同步中文。")
     Note("默认关闭。仅在应用前台共享文本，不传输文件；标记为敏感的本地剪贴板不会发送。远端策略也可以限制共享。")
 }
 

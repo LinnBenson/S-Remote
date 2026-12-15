@@ -41,6 +41,7 @@ internal fun CertificateDialog(certificate: CertificatePrompt?, session: RdpSess
 @Composable
 internal fun Credentials(
     prefill: String,
+    vnc: Boolean = false,
     onCancel: () -> Unit,
     onAccept: (String, String) -> Unit,
 ) {
@@ -51,20 +52,20 @@ internal fun Credentials(
         title = { Text("登录远端电脑") },
         text = {
             Column {
-                OutlinedTextField(u, { u = it }, label = { Text("用户名") }, singleLine = true)
+                if (!vnc) OutlinedTextField(u, { u = it }, label = { Text("用户名") }, singleLine = true)
                 OutlinedTextField(
                     p,
                     { p = it },
-                    label = { Text("密码") },
+                    label = { Text(if (vnc) "VNC 密码" else "密码") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
-                Text("输入的密码仅在本次连接中使用。", fontSize = 12.sp, color = muted)
+                Text(if (vnc) vncPasswordHint else "输入的密码仅在本次连接中使用。", fontSize = 12.sp, color = muted)
             }
         },
         confirmButton = {
-            TextButton(enabled = u.isNotBlank(), onClick = { onAccept(u.trim(), p) }) { Text("连接") }
+            TextButton(enabled = if (vnc) validVncPassword(p) else u.isNotBlank(), onClick = { onAccept(u.trim(), p) }) { Text("连接") }
         },
         dismissButton = { TextButton(onClick = onCancel) { Text("取消") } },
     )

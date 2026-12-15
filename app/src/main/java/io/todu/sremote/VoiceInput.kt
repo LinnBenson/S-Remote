@@ -35,6 +35,7 @@ internal class VoiceInput(
     private val scope: CoroutineScope,
     private val options: VoiceOptions,
     private val notify: (String) -> Unit = {},
+    private val vnc: () -> Boolean,
     private val send: suspend (String) -> String?,
 ) {
     var stage by mutableStateOf(VoiceStage.IDLE)
@@ -80,7 +81,7 @@ internal class VoiceInput(
         seconds = 0
         levels = FloatArray(48)
         stage = VoiceStage.CAPTURE
-        val recording = VoiceStream()
+        val recording = VoiceStream(vnc())
         stream = recording
         job = scope.launch {
             val timer = launch {
@@ -178,7 +179,7 @@ internal fun rememberVoiceInput(session: RdpSession, epoch: Long, connected: Boo
     val options = remember(context) { VoiceOptions(context) }
     val scope = rememberCoroutineScope()
     val voice = remember(session, epoch) {
-        VoiceInput(scope, options, session::voiceNotice) { session.inputVoice(it, epoch) }
+        VoiceInput(scope, options, session::voiceNotice, { session.profile?.vnc == true }) { session.inputVoice(it, epoch) }
     }
     DisposableEffect(voice, connected) { onDispose { voice.cancel() } }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {

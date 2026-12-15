@@ -2,6 +2,7 @@ package io.todu.sremote
 
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -66,11 +67,7 @@ internal fun KeyboardDivider(
                     val next = gesture?.move(-drag.y, snapPoint)
                     if (next != null) {
                         onHeight(next.heightPx / totalPx)
-                        if (next.tick)
-                            hapticView.performHapticFeedback(
-                                if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
-                                else HapticFeedbackConstants.CLOCK_TICK
-                            )
+                        if (next.tick) hapticView.tickDetent()
                     }
                 }
             } finally {
@@ -82,4 +79,12 @@ internal fun KeyboardDivider(
     ) {
         Box(Modifier.size(34.dp, 3.dp).background(Color(0xff98a6bb), RoundedCornerShape(3.dp)))
     }
+}
+
+/** 分界线和缩放滑杆使用同一种系统刻度触感，遵循设备的振动设置。 */
+internal fun View.tickDetent() {
+    performHapticFeedback(
+        if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
+        else HapticFeedbackConstants.CLOCK_TICK
+    )
 }

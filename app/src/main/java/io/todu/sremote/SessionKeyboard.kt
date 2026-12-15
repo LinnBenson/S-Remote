@@ -63,6 +63,7 @@ internal fun SessionKeyboard(
             capsLocked,
             voice,
             startVoice,
+            vnc = session.profile?.vnc == true,
         )
     }
 }

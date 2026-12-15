@@ -10,7 +10,8 @@ import kotlinx.coroutines.withContext
 internal class VoiceMicrophone(private val setDictating: (Boolean) -> Boolean) {
     private val lock = Mutex()
 
-    suspend fun capture(record: suspend () -> Unit) = lock.withLock {
+    suspend fun capture(pauseSharing: Boolean, record: suspend () -> Unit) = lock.withLock {
+        if (!pauseSharing) return@withLock record()
         if (!setDictating(true)) throw VoiceProblem("无法暂停共享麦克风")
         try {
             record()

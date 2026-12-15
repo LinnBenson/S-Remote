@@ -10,6 +10,22 @@ internal enum class DeckScroll {
     RIGHT,
 }
 
+/** 将手指位移换算成滚轮事件，保留不足一格的余量供下次移动继续累积。 */
+internal inline fun scrollByDistance(
+    distance: Float, step: Float, horizontal: Boolean, send: (DeckScroll) -> Unit,
+): Float {
+    var remaining = distance
+    while (abs(remaining) >= step) {
+        val negative = remaining < 0f
+        val direction = if (horizontal) {
+            if (negative) DeckScroll.RIGHT else DeckScroll.LEFT
+        } else if (negative) DeckScroll.DOWN else DeckScroll.UP
+        send(direction)
+        remaining += if (negative) step else -step
+    }
+    return remaining
+}
+
 /** 统一处理按键、触控板点击和跨区域手势，避免同一次触摸触发两种操作。 */
 internal class DeckInput(
     private val slop: Float,
@@ -266,14 +282,8 @@ internal class DeckInput(
             wheel += if (scrollAxis == Axis.HORIZONTAL) center.x - before.x else center.y - before.y
         }
         lastCenter = center
-        while (mode == Mode.SCROLL && scrollAxis != null && abs(wheel) >= wheelStep) {
-            val negative = wheel < 0f
-            output.scroll(
-                if (scrollAxis == Axis.HORIZONTAL) {
-                    if (negative) DeckScroll.RIGHT else DeckScroll.LEFT
-                } else if (negative) DeckScroll.DOWN else DeckScroll.UP
-            )
-            wheel += if (negative) wheelStep else -wheelStep
+        if (mode == Mode.SCROLL && scrollAxis != null) {
+            wheel = scrollByDistance(wheel, wheelStep, scrollAxis == Axis.HORIZONTAL, output::scroll)
         }
     }
 

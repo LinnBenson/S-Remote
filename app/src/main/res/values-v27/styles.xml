@@ -1,0 +1,6 @@
+<resources>
+  <style name="Theme.SRemote" parent="Base.Theme.SRemote">
+    <item name="android:windowLightNavigationBar">true</item>
+    <item name="android:navigationBarColor">#F4F5F7</item>
+  </style>
+</resources>

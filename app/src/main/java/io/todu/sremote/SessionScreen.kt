@@ -1,6 +1,6 @@
 package io.todu.sremote
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.graphics.Rect
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -13,7 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
@@ -29,6 +28,8 @@ import kotlinx.coroutines.launch
 internal fun SessionScreen(
     session: RdpSession,
     fold: Rect?,
+    vnc: Boolean,
+    resizeEnabled: Boolean,
     initialZoom: Float,
     adaptiveFill: AdaptiveFill,
     currentResolution: LiveResolution,
@@ -50,18 +51,18 @@ internal fun SessionScreen(
     exit: () -> Unit,
     onCredentials: () -> Unit,
 ) {
-    val context = LocalContext.current
+    val window = LocalActivity.current?.window
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val visible by session.visibility.collectAsState()
     val resolving by session.liveResizeBusy.collectAsState()
-    val fitting = adaptiveFill != AdaptiveFill.OFF
-    val autoResize = fitting || currentResolution == LiveResolution.Automatic
+    val vncResizable by session.vncResizable.collectAsState()
+    val fitting = resizeEnabled && adaptiveFill != AdaptiveFill.OFF
+    val autoResize = resizeEnabled && (fitting || currentResolution == LiveResolution.Automatic)
     var stableViewport by remember(layout) { mutableStateOf<Pair<Int, Int>?>(null) }
     var resolutionNote by remember(inner) { mutableStateOf<String?>(null) }
-    DisposableEffect(context) {
-        val window = (context as? Activity)?.window
+    DisposableEffect(window) {
         val ctl = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         ctl?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         ctl?.hide(WindowInsetsCompat.Type.systemBars())
@@ -75,9 +76,7 @@ internal fun SessionScreen(
     val resolution by session.remoteResolution.collectAsState()
 
     var open by remember { mutableStateOf(false) }
-    var showZooms by remember { mutableStateOf(false) }
     val toggleMenu: () -> Unit = {
-        showZooms = false
         open = !open
     }
     var fn by remember { mutableStateOf(initialFn) }
@@ -107,8 +106,7 @@ internal fun SessionScreen(
     }
 
     BackHandler {
-        if (open && showZooms) showZooms = false
-        else if (open) open = false
+        if (open) open = false
         else if (systemIme || deckExpanded) selectKeyboard(KeyboardMode.HIDDEN)
         else exit()
     }
@@ -148,12 +146,13 @@ internal fun SessionScreen(
             }
         }
         LaunchedEffect(
-            layout, viewW, resizeH, visible, state, resizingDivider, systemIme, autoResize, resolving
+            layout, viewW, resizeH, visible, state, resizingDivider, systemIme, autoResize, resolving, vncResizable, resizeEnabled
         ) {
             if (
                 visible && state == LinkState.CONNECTED &&
                     !resizingDivider &&
-                    (separateScreens || autoResize && (fitting || !systemIme)) &&
+                    (if (vnc) vncResizable && resizeEnabled && !systemIme
+                     else separateScreens || autoResize && (fitting || !systemIme)) &&
                     !resolving &&
                     viewW > 0 &&
                     resizeH > 0
@@ -182,7 +181,7 @@ internal fun SessionScreen(
                         v.deckVisible = showDeck
                         v.keepScreenOn = keyboardSettings.keepAwake && visible && state == LinkState.CONNECTED
                         v.mouseSettings = keyboardSettings
-                        v.showEntireAtBase = fitting || (!showDeck && autoResize)
+                        v.showEntireAtBase = vnc || fitting || (!showDeck && autoResize)
                         v.postInvalidateOnAnimation()
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -201,54 +200,52 @@ internal fun SessionScreen(
                 BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(controlInsets)) {
                     SessionMenu(open, showDeck, systemIme, toggleMenu, ::toggleSystemKeyboard,
                         voice, startVoice, keyboardSettings) {
-                        if (showZooms) {
-                            ZoomChoices(zoom, { showZooms = false }) { level ->
-                                zoom = level
-                                desktop?.resetZoom(level)
-                                saveZoom(level)
-                                showZooms = false
-                                open = false
+                        // 即使两块屏的已保存尺寸相同，也不能沿用另一块屏未提交的输入。
+                        if (vnc && !vncResizable) {
+                            source?.let { (w, h) ->
+                                Text("显示区域  $w × $h", color = androidx.compose.ui.graphics.Color.White)
                             }
-                        } else {
-                            // 即使两块屏的已保存尺寸相同，也不能沿用另一块屏未提交的输入。
-                            key(inner) {
-                                LiveResolutionPanel(
-                                    actual = source,
-                                    applied = currentResolution,
-                                    fill = adaptiveFill,
-                                    canEdit = state == LinkState.CONNECTED,
-                                    busy = resolving,
-                                    note = resolutionNote,
-                                ) { choice ->
-                                    focusManager.clearFocus()
-                                    if (systemIme) setKeyboardMode(KeyboardMode.HIDDEN)
-                                    resolutionNote = null
-                                    scope.launch {
-                                        when (session.changeResolution(choice, stableViewport, inner)) {
-                                            LiveResizeResult.APPLIED -> {
-                                                saveLiveResolution(choice)
-                                                resolutionNote = "已应用"
-                                            }
-                                            LiveResizeResult.UNAVAILABLE -> resolutionNote = "远端未开放动态调整"
-                                            LiveResizeResult.UNCONFIRMED -> resolutionNote = "远端未确认新尺寸"
-                                            LiveResizeResult.INVALID -> resolutionNote = "当前尺寸无法应用"
+                        } else key(inner) {
+                            LiveResolutionPanel(
+                                actual = source,
+                                applied = currentResolution,
+                                fill = adaptiveFill,
+                                canEdit = state == LinkState.CONNECTED,
+                                busy = resolving,
+                                note = resolutionNote,
+                            ) { choice ->
+                                focusManager.clearFocus()
+                                if (systemIme) setKeyboardMode(KeyboardMode.HIDDEN)
+                                resolutionNote = null
+                                scope.launch {
+                                    when (session.changeResolution(choice, stableViewport, inner)) {
+                                        LiveResizeResult.APPLIED -> {
+                                            saveLiveResolution(choice)
+                                            resolutionNote = "已应用"
                                         }
+                                        LiveResizeResult.UNAVAILABLE -> resolutionNote = "远端未开放动态调整"
+                                        LiveResizeResult.UNCONFIRMED -> resolutionNote = "远端未确认新尺寸"
+                                        LiveResizeResult.INVALID -> resolutionNote = "当前尺寸无法应用"
                                     }
                                 }
                             }
-                            InputModes(mouse, onMouseModeChange)
-                            MenuItem(
-                                if (showDeck) "收起自绘键盘" else "展开自绘键盘",
-                                if (showDeck) "chevrondown" else "keyboard",
-                            ) {
-                                selectKeyboard(if (showDeck) KeyboardMode.HIDDEN else KeyboardMode.DECK)
-                            }
-                            MenuItem(if (systemIme) "收起系统键盘" else "弹出系统键盘", "keyboard", ::toggleSystemKeyboard)
-                            MenuItem("本地缩放  ${zoomLevelLabel((zoom*100).toInt()/100f)}", "expand") {
-                                showZooms = true
-                            }
-                            MenuItem("断开连接", "x", exit)
                         }
+                        InputModes(mouse, onMouseModeChange)
+                        MenuItem(
+                            if (showDeck) "收起自绘键盘" else "展开自绘键盘",
+                            if (showDeck) "chevrondown" else "keyboard",
+                        ) {
+                            selectKeyboard(if (showDeck) KeyboardMode.HIDDEN else KeyboardMode.DECK)
+                        }
+                        MenuItem(if (systemIme) "收起系统键盘" else "弹出系统键盘", "keyboard", ::toggleSystemKeyboard)
+                        if (state == LinkState.CONNECTED) key(layout) {
+                            LocalZoomSlider(zoom, preview = { desktop?.resetZoom(it) }) {
+                                zoom = it
+                                saveZoom(it)
+                            }
+                        }
+                        SessionMenuDivider()
+                        MenuItem("断开连接", "x", exit)
                     }
                     // 小窗口里菜单可能占满视口，关闭菜单后再显示远端提示。
                     if (!open && state == LinkState.CONNECTED) {

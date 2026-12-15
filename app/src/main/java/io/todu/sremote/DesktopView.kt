@@ -55,10 +55,26 @@ class DesktopView(context: Context) : View(context) {
     private val cursorRect = RectF()
     private val cursorPath = Path()
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private val grab = Runnable {
-        if (!two && !moved) {
-            session?.button(down = true)
-            held = true
+    private var lastTapUp = -1L
+    private var tapTransform: DesktopTransform? = null
+    private var tapX = 0
+    private var tapY = 0
+    private var dragCandidate = false
+    private var horizontalScroll = false
+    private var touchWheel = 0f
+    private val wheelStep get() = 12f * resources.displayMetrics.density * 100f / mouseSettings.scrollSpeed
+    private var longPressed = false
+    private val touchRightClick = Runnable {
+        val s = session ?: return@Runnable
+        if (relativeMode || ignoreOutside || two || moved || longPressed) return@Runnable
+        val g = geometry() ?: return@Runnable
+        if (!g.contains(firstX, firstY)) return@Runnable
+        // 固定在落指位置，右键菜单弹出后吞掉本次手势剩余的移动和抬起。
+        longPressed = true
+        s.move(g.x(firstX), g.y(firstY))
+        if (s.tryPointerButton(right = true, down = true)) {
+            s.button(right = true, down = false)
+            mouseOutput.keyFeedback()
         }
     }
     private var mouseGestures: DesktopMouseGestures? = null
@@ -101,7 +117,7 @@ class DesktopView(context: Context) : View(context) {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
         mouseScale = mouseSettings.pointerSpeed / (100f * scale)
         val gestures = mouseGestures ?: DesktopMouseGestures(
-            slop.toFloat(), 12f * resources.displayMetrics.density * 100f / mouseSettings.scrollSpeed,
+            slop.toFloat(), wheelStep,
             mouseOutput,
         ).also { mouseGestures = it }
         gestures.handle(event)
@@ -222,8 +238,10 @@ class DesktopView(context: Context) : View(context) {
             updateExternalMouse(s, g, e, cursorOnly = false)
             return true
         }
-        if (e.actionMasked == MotionEvent.ACTION_DOWN)
-            ignoreOutside = fitting && !relativeMode && !g.contains(e.x, e.y)
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            ignoreOutside = !relativeMode && !g.contains(e.x, e.y)
+            if (ignoreOutside || relativeMode) lastTapUp = -1L
+        }
         if (ignoreOutside) return true
         if (relativeMode) {
             handleMouseGesture(e, g.scale)
@@ -232,6 +250,13 @@ class DesktopView(context: Context) : View(context) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 requestFocus()
+                longPressed = false
+                // 第二次落指先不移动远端指针，避免细微偏差被放大成两次异地点击。
+                dragCandidate = tapTransform === g && lastTapUp >= 0 &&
+                    e.eventTime - lastTapUp in 0L..ViewConfiguration.getDoubleTapTimeout().toLong() &&
+                    abs(e.x - firstX) <= slop * 2 && abs(e.y - firstY) <= slop * 2
+                lastTapUp = -1L
+                touchWheel = 0f
                 firstX = e.x
                 firstY = e.y
                 oldX = e.x
@@ -240,11 +265,16 @@ class DesktopView(context: Context) : View(context) {
                 two = false
                 held = false
                 lastSpan = 0f
-                s.move(g.x(e.x), g.y(e.y))
-                ui.postDelayed(grab, ViewConfiguration.getLongPressTimeout().toLong())
+                tapTransform = g
+                if (!dragCandidate) {
+                    tapX = g.x(firstX)
+                    tapY = g.y(firstY)
+                    s.move(tapX, tapY)
+                }
+                ui.postAtTime(touchRightClick, e.downTime + ViewConfiguration.getLongPressTimeout())
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                ui.removeCallbacks(grab)
+                ui.removeCallbacks(touchRightClick)
                 if (held) {
                     s.button(down = false)
                     held = false
@@ -279,32 +309,63 @@ class DesktopView(context: Context) : View(context) {
                     oldX = x
                     oldY = y
                     lastSpan = current
-                } else if (!two) {
-                    if (abs(e.x - firstX) + abs(e.y - firstY) > slop) {
-                        if (!moved) {
-                            ui.removeCallbacks(grab)
-                            if (!held) {
-                                s.button(down = true)
-                                held = true
-                            }
-                        }
-                        moved = true
-                    }
-                    s.move(g.x(e.x), g.y(e.y))
+                } else if (!two && !longPressed) {
+                    moveTouch(e, s, g)
                 }
             }
             MotionEvent.ACTION_UP -> {
-                ui.removeCallbacks(grab)
+                ui.removeCallbacks(touchRightClick)
+                // 快速划动的最后一段位移有时只随抬起事件送达。
+                if (!two && !longPressed) moveTouch(e, s, g)
                 if (held) s.button(down = false)
-                else if (!moved && !two) {
-                    s.button(down = true)
-                    s.button(down = false)
-                    performClick()
+                else if (!moved && !two && !longPressed) {
+                    if (clickTouch(s, g, e.eventTime)) performClick()
                 }
                 held = false
             }
         }
         return true
+    }
+
+    private fun clickTouch(s: RdpSession, g: DesktopTransform, time: Long): Boolean {
+        // 换屏或缩放后，旧坐标已经不对应当前落点。
+        val paired = dragCandidate && tapTransform === g
+        if (tapTransform !== g) {
+            if (!g.contains(firstX, firstY)) return false
+            tapX = g.x(firstX)
+            tapY = g.y(firstY)
+            tapTransform = g
+        }
+        s.move(tapX, tapY)
+        if (!s.tryPointerButton(right = false, down = true)) return false
+        if (!s.tryPointerButton(right = false, down = false)) return false
+        if (!paired) lastTapUp = time
+        return true
+    }
+
+    private fun moveTouch(e: MotionEvent, s: RdpSession, g: DesktopTransform) {
+        if (!moved) {
+            val dx = e.x - firstX
+            val dy = e.y - firstY
+            if (dx * dx + dy * dy <= slop * slop) return
+            ui.removeCallbacks(touchRightClick)
+            moved = true
+            horizontalScroll = abs(dx) > abs(dy)
+            if (dragCandidate) {
+                // 拖动仍从第二次实际按下的位置开始。
+                s.move(g.x(firstX), g.y(firstY))
+                held = s.tryPointerButton(right = false, down = true)
+            }
+        }
+        if (dragCandidate) {
+            if (held) s.move(g.x(e.x), g.y(e.y))
+            return
+        }
+        // 滚动期间让远端指针留在落点，避免跨过窗口边界后滚动目标改变。
+        val delta = if (horizontalScroll) e.x - oldX else e.y - oldY
+        oldX = e.x
+        oldY = e.y
+        touchWheel = scrollByDistance(touchWheel + delta, wheelStep, horizontalScroll, s::scrollDeck)
     }
 
     private fun span(e: MotionEvent) = abs(e.getX(0) - e.getX(1)) + abs(e.getY(0) - e.getY(1))
@@ -320,6 +381,7 @@ class DesktopView(context: Context) : View(context) {
         event: MotionEvent,
         cursorOnly: Boolean,
     ) {
+        if (externalButtons == 0 && !g.contains(event.x, event.y)) return
         s.move(g.x(event.x), g.y(event.y))
         if (cursorOnly) return
         val buttons =
@@ -373,6 +435,7 @@ class DesktopView(context: Context) : View(context) {
                         return true
                     }
                     MotionEvent.ACTION_SCROLL -> {
+                        if (!g.contains(event.x, event.y)) return true
                         updateExternalMouse(s, g, event, cursorOnly = true)
                         wheel += event.getAxisValue(MotionEvent.AXIS_VSCROLL)
                         while (abs(wheel) >= 1f) {
@@ -485,16 +548,26 @@ class DesktopView(context: Context) : View(context) {
 
     internal fun resetInput() {
         mouseGestures?.cancel()
-        ui.removeCallbacks(grab)
+        ui.removeCallbacks(touchRightClick)
         if (held || (externalButtons and MotionEvent.BUTTON_PRIMARY) != 0)
             session?.button(down = false)
         if ((externalButtons and MotionEvent.BUTTON_SECONDARY) != 0)
             session?.button(right = true, down = false)
         externalButtons = 0
+        lastTapUp = -1L
+        tapTransform = null
+        dragCandidate = false
         held = false
         two = false
+        longPressed = false
         ignoreOutside = true
         wheel = 0f
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        // 弹窗或切到后台时取消待触发的长按，并清除双击落点。
+        if (!hasWindowFocus) resetInput()
     }
 
     override fun onDetachedFromWindow() {

@@ -39,9 +39,10 @@ internal fun Computer.matches(query: String) = name.contains(query, ignoreCase =
 internal fun Computer.connectionSummary(): String {
     val address = host.trim().removeSurrounding("[", "]")
     val title = name.trim().removeSurrounding("[", "]")
+    val endpoint = if (':' in address) "[$address]:$port" else "$address:$port"
+    if (vnc) return if (title.equals(address, true)) "VNC  ·  端口 $port" else "VNC  ·  $endpoint"
     if (title.equals(address, ignoreCase = true)) return "RDP  ·  端口 $port"
-    if (port == 3389) return address
-    return if (':' in address) "[$address]:$port" else "$address:$port"
+    return if (port == 3389) address else endpoint
 }
 
 @Composable
