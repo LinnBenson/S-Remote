@@ -28,9 +28,16 @@ internal class PasswordStore(
     private val prefs =
         context.getSharedPreferences("credentials-encrypted-v1", Context.MODE_PRIVATE)
 
-    fun read(profile: Computer): String? =
+    fun read(profile: Computer) = read(profile.id, profile.credentialIdentity())
+
+    fun readVoiceKey() = read(VOICE_ID, VOICE_ID)
+
+    fun saveVoiceKey(value: String) =
+        if (value.isEmpty()) remove(VOICE_ID) else save(VOICE_ID, VOICE_ID, value)
+
+    private fun read(id: String, identity: String): String? =
         runCatching {
-                val encoded = prefs.getString(profile.id, null) ?: return null
+                val encoded = prefs.getString(id, null) ?: return null
                 val key = getKey(false) ?: return null
                 check(encoded.startsWith("v1:"))
                 val packed = Base64.decode(encoded.substring(3), Base64.NO_WRAP)
@@ -41,7 +48,7 @@ internal class PasswordStore(
                     key,
                     GCMParameterSpec(128, packed.copyOfRange(0, 12)),
                 )
-                cipher.updateAAD(profile.credentialIdentity().toByteArray(Charsets.UTF_8))
+                cipher.updateAAD(identity.toByteArray(Charsets.UTF_8))
                 val clear = cipher.doFinal(packed, 12, packed.size - 12)
                 try {
                     clear.toString(Charsets.UTF_8)
@@ -51,13 +58,16 @@ internal class PasswordStore(
             }
             .getOrNull()
 
-    fun save(profile: Computer, password: String): Boolean =
+    fun save(profile: Computer, password: String) =
+        save(profile.id, profile.credentialIdentity(), password)
+
+    private fun save(id: String, identity: String, password: String): Boolean =
         runCatching {
                 val key = getKey(true) ?: return false
                 val cipher = Cipher.getInstance(TRANSFORM)
                 cipher.init(Cipher.ENCRYPT_MODE, key)
                 check(cipher.iv.size == 12)
-                cipher.updateAAD(profile.credentialIdentity().toByteArray(Charsets.UTF_8))
+                cipher.updateAAD(identity.toByteArray(Charsets.UTF_8))
                 val clear = password.toByteArray(Charsets.UTF_8)
                 val encrypted =
                     try {
@@ -66,7 +76,7 @@ internal class PasswordStore(
                         clear.fill(0)
                     }
                 val encoded = Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
-                prefs.edit().putString(profile.id, "v1:$encoded").commit()
+                prefs.edit().putString(id, "v1:$encoded").commit()
             }
             .getOrDefault(false)
 
@@ -75,6 +85,7 @@ internal class PasswordStore(
             .getOrDefault(false)
 
     private companion object {
+        const val VOICE_ID = "voice-xai-v1"
         const val ALIAS = "io.todu.sremote.profile-password.v1"
         const val TRANSFORM = "AES/GCM/NoPadding"
 

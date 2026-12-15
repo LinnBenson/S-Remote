@@ -199,7 +199,10 @@ class RdpSession(app: Application) :
     private val _capsLocked = MutableStateFlow(false)
     internal val capsLocked = _capsLocked.asStateFlow()
 
+    // 即使按下后已松开，也不能把等待中的语音粘贴到新选择的位置。
+    private var inputRevision = 0L
     private val keys = RemoteKeys { vk, down ->
+        if (down) inputRevision++
         val id = instance
         val ok =
             id != 0L &&
@@ -211,6 +214,7 @@ class RdpSession(app: Application) :
     }
 
     private val buttons = PointerButtons { right, down ->
+        if (down) inputRevision++
         LibFreeRDP.sendCursorEvent(
             instance, mouseX.roundToInt(), mouseY.roundToInt(), rdpPointerButtonFlags(right, down)
         )
@@ -319,7 +323,9 @@ class RdpSession(app: Application) :
         val mic = microphone
         viewModelScope.launch(Dispatchers.IO) {
             val prepared = try {
-                val profile = p.forCurrentNetwork(appContext)
+                val networkProfile = p.forCurrentNetwork(appContext)
+                // 只给底层协商文字通道，手机剪贴板监听和普通发送仍读取原电脑配置。
+                val profile = networkProfile.voiceTransport(VoiceOptions(appContext).enabled)
                 ConnectionPreparation.prepare(
                     appContext, p.encoder, profile.arguments(size.first, size.second, mic)
                 )
@@ -768,26 +774,52 @@ class RdpSession(app: Application) :
         }
     }
 
+    internal fun voiceNotice(message: String) = notifyInput(message)
+
+    internal suspend fun inputVoice(value: String, epoch: Long): String? {
+        if (!active() || !clipboardForeground || epoch != _inputEpoch.value) return "连接已变化，请重新录音"
+        if (!keys.idle) return "请先松开其他按键"
+        // 避免语音中的换行在终端或聊天窗口被当成回车。
+        val line = value.replace(Regex("[\r\n\t]+"), " ").trim()
+        if (line.length > 4096) return "文字过长，请分段输入"
+        if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
+            val id = instance
+            val revision = inputRevision
+            return pasteVoice(line, keys, { LibFreeRDP.sendClipboardData(id, it) }, {
+                id == instance && active() && clipboardForeground && epoch == _inputEpoch.value &&
+                    revision == inputRevision && lastClipboard == line
+            }) { lastClipboard = line }
+        }
+        return if (sendText(line)) null else "输入中断，请核对电脑上的文字"
+    }
+
     fun text(text: String) {
-        if (text.isEmpty() || !active()) return
+        if (text.isNotEmpty()) inputRevision++
+        sendText(text)
+    }
+
+    private fun sendText(text: String): Boolean {
+        if (text.isEmpty() || !active()) return false
         inputNotice.value = null
         if (text.length > 4096) {
             notifyInput("文本过长，请分段输入")
-            return
+            return false
         }
         if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
             if (!canTypeAsKeys(text)) offerRemoteCopy(text)
             else if (!keys.typeAscii(text, _capsLocked.value)) notifyInput(keyboardSendError)
-            return
+            else return true
+            return false
         }
         for (c in text) {
             if (!LibFreeRDP.sendUnicodeKeyEvent(instance, c.code, true) ||
                 !LibFreeRDP.sendUnicodeKeyEvent(instance, c.code, false)
             ) {
                 notifyInput(keyboardSendError)
-                return
+                return false
             }
         }
+        return true
     }
 
     fun move(x: Int, y: Int) = moveCursor(x.toFloat(), y.toFloat(), follow = false)

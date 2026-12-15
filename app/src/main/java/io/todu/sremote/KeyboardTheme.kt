@@ -60,7 +60,7 @@ internal enum class KeyboardTheme(
             key.code == 0x08 || key.code == 0x09 || key.code == 0x0D ||
                 key.code == VK_CAPITAL || key.code in 0x25..0x28 ||
                 key.action == DeckAction.MODIFIER ||
-                key.action == DeckAction.FN ||
+                key.action == DeckAction.FN || key.action == DeckAction.VOICE ||
                 key.action == DeckAction.MENU -> modifier
             else -> function
         }

@@ -292,6 +292,9 @@ public class LibFreeRDP
 		return freerdp_send_key_as_unicode_event(inst, keycode, text, modmask, down);
 	}
 
+	/** 听写期间释放共享录音设备，不断开音频通道。 */
+	public static native boolean setDictating(boolean active);
+
 	public static boolean isUnicodeInputSupported(long inst)
 	{
 		return freerdp_is_unicode_input_supported(inst);

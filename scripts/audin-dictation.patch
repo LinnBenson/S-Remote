@@ -1,0 +1,183 @@
+diff --git a/channels/audin/client/opensles/audin_opensl_es.c b/channels/audin/client/opensles/audin_opensl_es.c
+index 52281ae..f666909 100644
+--- a/channels/audin/client/opensles/audin_opensl_es.c
++++ b/channels/audin/client/opensles/audin_opensl_es.c
+@@ -34,6 +34,8 @@
+ #include <freerdp/channels/rdpsnd.h>
+ 
+ #include <SLES/OpenSLES.h>
++#include <jni.h>
++#include <pthread.h>
+ #include <freerdp/client/audin.h>
+ 
+ #include "audin_main.h"
+@@ -61,6 +63,12 @@ typedef struct
+ 
+ static UINT audin_opensles_close(IAudinDevice* device);
+ 
++// S Remote 只有一个活动会话。录音设备的开关与听写互斥，通道生命周期仍由远端决定。
++static pthread_mutex_t micLock = PTHREAD_MUTEX_INITIALIZER;
++static AudinOpenSLESDevice* requested = nullptr;
++static BOOL dictating = FALSE;
++
++
+ static void audin_receive(void* context, const void* data, size_t size)
+ {
+ 	UINT error;
+@@ -92,6 +100,7 @@ static UINT audin_opensles_free(IAudinDevice* device)
+ 
+ 	WLog_Print(opensles->log, WLOG_DEBUG, "device=%p", (void*)device);
+ 
++	audin_opensles_close(device);
+ 	free(opensles->device_name);
+ 	free(opensles);
+ 	return CHANNEL_RC_OK;
+@@ -189,60 +198,79 @@ static UINT audin_opensles_set_format(IAudinDevice* device, const AUDIO_FORMAT*
+  *
+  * @return 0 on success, otherwise a Win32 error code
+  */
+-static UINT audin_opensles_open(IAudinDevice* device, AudinReceive receive, void* user_data)
++static BOOL start_capture(AudinOpenSLESDevice* device)
+ {
+-	AudinOpenSLESDevice* opensles = (AudinOpenSLESDevice*)device;
+-
+-	if (!opensles || !receive || !user_data)
+-		return ERROR_INVALID_PARAMETER;
++	device->stream = android_OpenRecDevice(device, audin_receive, device->format.nSamplesPerSec,
++	                                       device->format.nChannels, device->frames_per_packet,
++	                                       device->format.wBitsPerSample);
++	return device->stream != nullptr;
++}
+ 
+-	WLog_Print(opensles->log, WLOG_DEBUG, "device=%p, receive=%p, user_data=%p", (void*)device,
+-	           (void*)receive, (void*)user_data);
++static void stop_capture(AudinOpenSLESDevice* device)
++{
++	android_CloseRecDevice(device->stream);
++	device->stream = nullptr;
++}
+ 
+-	if (opensles->stream)
+-		goto error_out;
++static UINT audin_opensles_open(IAudinDevice* device, AudinReceive receive, void* user_data)
++{
++	AudinOpenSLESDevice* mic = (AudinOpenSLESDevice*)device;
++	if (!mic || !receive || !user_data)
++		return ERROR_INVALID_PARAMETER;
+ 
+-	if (!(opensles->stream = android_OpenRecDevice(
+-	          opensles, audin_receive, opensles->format.nSamplesPerSec, opensles->format.nChannels,
+-	          opensles->frames_per_packet, opensles->format.wBitsPerSample)))
++	pthread_mutex_lock(&micLock);
++	UINT status = ERROR_INTERNAL_ERROR;
++	if (!requested)
+ 	{
+-		WLog_Print(opensles->log, WLOG_ERROR, "android_OpenRecDevice failed!");
+-		goto error_out;
++		mic->receive = receive;
++		mic->user_data = user_data;
++		if (dictating || start_capture(mic))
++		{
++			requested = mic;
++			status = CHANNEL_RC_OK;
++		}
+ 	}
+-
+-	opensles->receive = receive;
+-	opensles->user_data = user_data;
+-	return CHANNEL_RC_OK;
+-error_out:
+-	audin_opensles_close(device);
+-	return ERROR_INTERNAL_ERROR;
++	pthread_mutex_unlock(&micLock);
++	return status;
+ }
+ 
+-/**
+- * Function description
+- *
+- * @return 0 on success, otherwise a Win32 error code
+- */
+-UINT audin_opensles_close(IAudinDevice* device)
++static UINT audin_opensles_close(IAudinDevice* device)
+ {
+-	AudinOpenSLESDevice* opensles = (AudinOpenSLESDevice*)device;
+-
+-	if (!opensles)
++	AudinOpenSLESDevice* mic = (AudinOpenSLESDevice*)device;
++	if (!mic)
+ 		return ERROR_INVALID_PARAMETER;
+-
+-	WLog_Print(opensles->log, WLOG_DEBUG, "device=%p", (void*)device);
+-	android_CloseRecDevice(opensles->stream);
+-	opensles->receive = nullptr;
+-	opensles->user_data = nullptr;
+-	opensles->stream = nullptr;
++	pthread_mutex_lock(&micLock);
++	if (requested == mic)
++	{
++		stop_capture(mic);
++		requested = nullptr;
++	}
++	mic->receive = nullptr;
++	mic->user_data = nullptr;
++	pthread_mutex_unlock(&micLock);
+ 	return CHANNEL_RC_OK;
+ }
+ 
+-/**
+- * Function description
+- *
+- * @return 0 on success, otherwise a Win32 error code
+- */
++// 远端可能在听写过程中才打开麦克风，或在听写结束前关闭通道。
++JNIEXPORT jboolean JNICALL
++Java_com_freerdp_freerdpcore_services_LibFreeRDP_setDictating(JNIEnv* env, jclass cls, jboolean active)
++{
++	(void)env;
++	(void)cls;
++	pthread_mutex_lock(&micLock);
++	dictating = active != JNI_FALSE;
++	BOOL ok = TRUE;
++	if (requested)
++	{
++		if (dictating)
++			stop_capture(requested);
++		else if (!requested->stream)
++			ok = start_capture(requested);
++	}
++	pthread_mutex_unlock(&micLock);
++	return ok ? JNI_TRUE : JNI_FALSE;
++}
++
+ static UINT audin_opensles_parse_addin_args(AudinOpenSLESDevice* device, const ADDIN_ARGV* args)
+ {
+ 	UINT status;
+diff --git a/channels/audin/client/opensles/opensl_io.c b/channels/audin/client/opensles/opensl_io.c
+index c4598a6..4dd3c58 100644
+--- a/channels/audin/client/opensles/opensl_io.c
++++ b/channels/audin/client/opensles/opensl_io.c
+@@ -364,7 +364,8 @@ OPENSL_STREAM* android_OpenRecDevice(void* context, opensl_receive_t receive, si
+ 
+ 	(*p->recorderBufferQueue)->Enqueue(p->recorderBufferQueue, p->next->data, p->next->size);
+ 	(*p->recorderBufferQueue)->Enqueue(p->recorderBufferQueue, p->prep->data, p->prep->size);
+-	(*p->recorderRecord)->SetRecordState(p->recorderRecord, SL_RECORDSTATE_RECORDING);
++	if ((*p->recorderRecord)->SetRecordState(p->recorderRecord, SL_RECORDSTATE_RECORDING) != SL_RESULT_SUCCESS)
++		goto fail;
+ 	return p;
+ fail:
+ 	android_CloseRecDevice(p);
+@@ -377,9 +378,12 @@ void android_CloseRecDevice(OPENSL_STREAM* p)
+ 	if (p == nullptr)
+ 		return;
+ 
++	// 先停止采集并等待回调退出，再释放回调使用的缓冲区。
++	if (p->recorderRecord)
++		(*p->recorderRecord)->SetRecordState(p->recorderRecord, SL_RECORDSTATE_STOPPED);
++	openSLDestroyEngine(p);
+ 	opensles_queue_element_free(p->next);
+ 	opensles_queue_element_free(p->prep);
+-	openSLDestroyEngine(p);
+ 	free(p);
+ }
+ 

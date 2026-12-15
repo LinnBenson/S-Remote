@@ -63,7 +63,10 @@ internal fun RemoteDeck(
     settings: KeyboardSettings = KeyboardSettings(),
     menuOpen: Boolean = false,
     capsLocked: Boolean = false,
+    voice: VoiceInput? = null,
+    startVoice: () -> Unit = {},
 ) {
+    val beginVoice by rememberUpdatedState(startVoice)
     val haptics by rememberUpdatedState(settings.haptics)
     val currentOutput by rememberUpdatedState(output)
     val rows = remember(fn) { DeckLayout.rows(fn) }
@@ -172,6 +175,15 @@ internal fun RemoteDeck(
                 awaitEachGesture {
                     val first = awaitFirstDown(requireUnconsumed = false)
                     if (first.isConsumed) return@awaitEachGesture
+                    if (voice != null && voice.stage != VoiceStage.IDLE) return@awaitEachGesture
+                    if (voice != null && keyAt(first.point())?.action == DeckAction.VOICE) {
+                        router.cancel()
+                        schedule()
+                        voiceGesture(first, voice, beginVoice) {
+                            haptics.effect?.let { hapticView.performHapticFeedback(it) }
+                        }
+                        return@awaitEachGesture
+                    }
                     acceleration.reset(first.uptimeMillis)
                     register(first)
                     first.consume()
@@ -212,6 +224,10 @@ internal fun RemoteDeck(
         }
 
     KeyboardDeckFrame(modifier.then(input), settings.spacingDp, settings.theme) {
+        if (voice != null && voice.stage != VoiceStage.IDLE) {
+            VoicePanel(voice, settings.theme, startVoice)
+            return@KeyboardDeckFrame
+        }
         val tight = maxWidth < 520.dp
         // 数字行最矮，统一按它的可用高度排版，切换 Fn 时符号间距不跳动。
         val cells = geometry.layout(rows, constraints.maxWidth, constraints.maxHeight)
@@ -232,7 +248,7 @@ internal fun RemoteDeck(
                             key.mouseButton != null && (selected || pressedPad == key.mouseButton),
                             active,
                         ) {
-                            router.accessibilityTap(key)
+                            if (key.action == DeckAction.VOICE) beginVoice() else router.accessibilityTap(key)
                         }
                     else {
                         val menu = key.action == DeckAction.MENU
@@ -242,7 +258,7 @@ internal fun RemoteDeck(
                             active, tight, selectionHeld, symbolScale,
                             fnLit = key.action == DeckAction.FN && fn,
                         ) {
-                            router.accessibilityTap(key)
+                            if (key.action == DeckAction.VOICE) beginVoice() else router.accessibilityTap(key)
                         }
                     }
                 }
@@ -385,12 +401,12 @@ private fun KeyFace(
         if (fnLit) {
             Canvas(Modifier.matchParentSize()) {
                 val radius = minOf(2.5.dp.toPx(), size.minDimension * .09f)
-                val inset = radius + 4.dp.toPx()
+                val inset = radius + 2.dp.toPx()
                 drawCircle(
                     color = if (selected) theme.onAccent else theme.accent,
                     radius = radius,
                     center = Offset(size.width - inset, inset),
-                    alpha = opacity,
+                    alpha = 1f,
                 )
             }
         }

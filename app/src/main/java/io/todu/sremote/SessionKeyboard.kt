@@ -18,6 +18,8 @@ internal fun SessionKeyboard(
     toggleFn: () -> Unit,
     menuOpen: Boolean,
     onMenuToggle: () -> Unit,
+    voice: VoiceInput,
+    startVoice: () -> Unit,
 ) {
 
     key(epoch) {
@@ -59,6 +61,8 @@ internal fun SessionKeyboard(
             keyboardSettings,
             menuOpen,
             capsLocked,
+            voice,
+            startVoice,
         )
     }
 }

@@ -527,6 +527,7 @@ internal class DeckInput(
                 if (feedback) output.keyFeedback()
                 output.fn()
             }
+            DeckAction.VOICE -> Unit // 录音手势由键盘容器独立处理。
             DeckAction.MENU -> {
                 if (feedback) output.keyFeedback()
                 output.toggleMenu()

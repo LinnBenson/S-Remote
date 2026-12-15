@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
@@ -23,42 +25,50 @@ internal fun BoxWithConstraintsScope.SessionMenu(
     systemIme: Boolean,
     toggle: () -> Unit,
     toggleSystemKeyboard: () -> Unit,
+    voice: VoiceInput,
+    startVoice: () -> Unit,
+    settings: KeyboardSettings,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     var floatAnchor by remember { mutableStateOf(Offset(1f, 1f)) }
     val edge = 4.dp
     val buttonHit = 44.dp
-    val roomX = (maxWidth - buttonHit * 2 - edge * 2).coerceAtLeast(0.dp)
+    val roomX = (maxWidth - buttonHit * 3 - edge * 2).coerceAtLeast(0.dp)
     val roomY = (maxHeight - buttonHit - edge * 2).coerceAtLeast(0.dp)
-    val floatX = edge + buttonHit + roomX * floatAnchor.x
+    val floatX = edge + buttonHit * 2 + roomX * floatAnchor.x
     val floatY = edge + roomY * floatAnchor.y
     if (!showDeck) {
-        // 两个按钮共用拖动锚点，菜单展开时让出左侧空间。
-        val dragPair: (Offset) -> Unit = { drag ->
+        // 三个按钮共用拖动锚点，菜单展开时让出左侧空间。
+        val dragControls: (Offset) -> Unit = { drag ->
             floatAnchor = Offset(
                 shiftAnchor(floatAnchor.x, drag.x, with(density) { roomX.toPx() }),
                 shiftAnchor(floatAnchor.y, drag.y, with(density) { roomY.toPx() }),
             )
         }
-        // 视觉上收紧两枚图标，仍为每个按钮保留完整的触摸范围。
-        val start = if (open) floatX else floatX - buttonHit
+        // 保留按下的节点，避免浮窗刚出现就取消长按手势。
+        val listening = voice.stage != VoiceStage.IDLE
+        val start = if (open) floatX else floatX - buttonHit * 2
         Box(
-            Modifier.offset(start, floatY).size(if (open) buttonHit else buttonHit * 2, buttonHit),
+            Modifier.offset(start, floatY).size(if (open) buttonHit else buttonHit * 3, buttonHit)
+                .graphicsLayer { alpha = if (listening) 0f else 1f },
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                Modifier.size(if (open) 32.dp else 72.dp, 32.dp)
+                Modifier.size(if (open) 32.dp else 116.dp, 32.dp)
                     .background(dark.copy(alpha = .72f), RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!open) Spacer(Modifier.size(1.dp, 16.dp).background(Color.White.copy(alpha = .32f)))
+                if (!open) for (offset in listOf(-20, 20)) {
+                    Spacer(Modifier.offset(x = offset.dp).size(1.dp, 16.dp).background(Color.White.copy(alpha = .32f)))
+                }
             }
             if (!open) {
+                FloatingVoiceKey(Modifier.size(buttonHit), voice, settings.haptics, startVoice)
                 FloatingControl(
                     "keyboard", if (systemIme) "收起系统键盘" else "弹出系统键盘",
                     Modifier.align(Alignment.CenterStart).size(buttonHit),
-                    toggleSystemKeyboard, onDrag = dragPair,
+                    toggleSystemKeyboard, onDrag = dragControls,
                     iconOffset = 4.dp, active = systemIme,
                 )
             }
@@ -66,9 +76,26 @@ internal fun BoxWithConstraintsScope.SessionMenu(
                 if (open) "x" else "sliders",
                 if (open) "关闭悬浮菜单" else "打开悬浮菜单",
                 Modifier.align(Alignment.CenterEnd).size(buttonHit),
-                toggle, onDrag = dragPair,
+                toggle, onDrag = dragControls,
                 iconOffset = if (open) 0.dp else (-4).dp,
             )
+        }
+        if (listening) {
+            val voiceHeight = (maxHeight * .57f).coerceIn(158.dp, 320.dp)
+            // 复用已扣除输入法和安全区的视口，浮窗不参与桌面尺寸计算。
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .14f))
+                .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+                contentAlignment = Alignment.BottomCenter) {
+                Surface(
+                    modifier = Modifier.padding(8.dp).widthIn(max = 520.dp).fillMaxWidth()
+                        .height(voiceHeight),
+                    shape = RoundedCornerShape(16.dp),
+                    color = settings.theme.letter,
+                    shadowElevation = 8.dp,
+                ) {
+                    VoicePanel(voice, settings.theme, startVoice)
+                }
+            }
         }
     }
     if (!open) return

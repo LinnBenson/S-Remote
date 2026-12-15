@@ -39,6 +39,7 @@ internal val licenseGroups = listOf(
         LicenseEntry("Lucide · Feather", "ISC · MIT", "Lucide-LICENSE.txt"),
     ),
     "运行库" to listOf(
+        LicenseEntry("OkHttp · Okio", apache, apacheFile, "Copyright Square, Inc."),
         LicenseEntry("Kotlin · kotlinx.coroutines", apache, apacheFile),
     ),
 )

@@ -305,6 +305,7 @@ internal fun KeyboardPreferences(
             updateKeyboard(keyboardSettings.copy(scrollSpeed = it))
         }
     }
+    VoicePreferences()
     GroupName("会话")
     Group {
         ToggleRow("连接时保持屏幕常亮", keyboardSettings.keepAwake, "monitor") {

@@ -6,6 +6,7 @@ internal enum class DeckAction {
     KEY,
     MODIFIER,
     FN,
+    VOICE,
     MENU,
     PAD,
     GAP,
@@ -60,7 +61,11 @@ internal object DeckLayout {
                     key(";", 1f, 0xBA, ":"),
                     key("回车", 1.7f, 0x0D, icon = "cornerdownleft"),
                 ),
-            listOf(mod("Shift", 2.55f, 0xA0), DeckKey("Fn", 1.45f, action = DeckAction.FN)) +
+            listOf(
+                mod("Shift", 2f, 0xA0),
+                DeckKey("语音输入", 1f, action = DeckAction.VOICE, icon = "deck_mic"),
+                DeckKey("Fn", 1f, action = DeckAction.FN),
+            ) +
                 letters("ZXCVBNM") +
                 listOf(
                     key(",", 1f, 0xBC, "<"),
@@ -159,6 +164,9 @@ internal object DeckLayout {
                     val step = prefixEnd / 3
                     val left = ix * step + minOf(ix, prefixEnd % 3)
                     Cell(key, left, y, (step - gap).coerceAtLeast(0), height)
+                } else if (keys.first().code == 0xA0 && ix > 0 && !key.letter) {
+                    // 取整余量分配给键距，保证语音、Fn 和右侧标点像素等宽。
+                    Cell(key, l, y, (pitch.roundToInt() - gap).coerceAtLeast(0), height)
                 } else Cell(key, l, y, (r - l).coerceAtLeast(0), height)
             }
         }

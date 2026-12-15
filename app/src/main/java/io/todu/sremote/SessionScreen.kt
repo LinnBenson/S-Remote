@@ -67,6 +67,7 @@ internal fun SessionScreen(
     }
     val state by session.state.collectAsState()
     val inputEpoch by session.inputEpoch.collectAsState()
+    val (voice, startVoice) = rememberVoiceInput(session, inputEpoch, state == LinkState.CONNECTED)
     val error by session.error.collectAsState()
     val negotiated by session.negotiated.collectAsState()
     val resolution by session.remoteResolution.collectAsState()
@@ -191,7 +192,8 @@ internal fun SessionScreen(
                     WindowInsets.safeDrawing
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(controlInsets)) {
-                    SessionMenu(open, showDeck, systemIme, toggleMenu, ::toggleSystemKeyboard) {
+                    SessionMenu(open, showDeck, systemIme, toggleMenu, ::toggleSystemKeyboard,
+                        voice, startVoice, keyboardSettings) {
                         if (showZooms) {
                             ZoomChoices(zoom, { showZooms = false }) { level ->
                                 zoom = level
@@ -281,6 +283,8 @@ internal fun SessionScreen(
                         },
                         open,
                         toggleMenu,
+                        voice,
+                        startVoice,
                     )
                 }
             }
