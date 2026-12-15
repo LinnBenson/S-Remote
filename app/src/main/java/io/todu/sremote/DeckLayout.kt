@@ -50,19 +50,23 @@ internal object DeckLayout {
                     key("\\", 1f, 0xDC, "|"),
                     key("退格", 1.35f, 0x08, icon = "delete"),
                 ),
-            listOf(key("[", 1.35f, 0xDB, "{"), key("]", 1.35f, 0xDD, "}")) +
+            listOf(
+                key("大写锁定", .9f, VK_CAPITAL, icon = "capslock"),
+                key("[", .9f, 0xDB, "{"),
+                key("]", .9f, 0xDD, "}"),
+            ) +
                 letters("ASDFGHJKL") +
                 listOf(
                     key(";", 1f, 0xBA, ":"),
                     key("回车", 1.7f, 0x0D, icon = "cornerdownleft"),
                 ),
-            listOf(mod("Shift", 2.55f, 0xA0), key(",", 1.45f, 0xBC, "<")) +
+            listOf(mod("Shift", 2.55f, 0xA0), DeckKey("Fn", 1.45f, action = DeckAction.FN)) +
                 letters("ZXCVBNM") +
                 listOf(
-                    key(".", 0.95f, 0xBE, ">"),
-                    key("'", 0.95f, 0xDE, "\""),
-                    key("/", 0.95f, 0xBF, "?"),
-                    DeckKey("Fn", 1.15f, action = DeckAction.FN),
+                    key(",", 1f, 0xBC, "<"),
+                    key(".", 1f, 0xBE, ">"),
+                    key("'", 1f, 0xDE, "\""),
+                    key("/", 1f, 0xBF, "?"),
                 ),
             listOf(
                 mod("Ctrl", 1.25f, 0xA2),
@@ -145,20 +149,16 @@ internal object DeckLayout {
                 rows.lastIndex -> padHeight
                 else -> keyHeight
             }
-            // 两个前置符号键共用同一像素宽度，奇数余量留在键间，保持 A 键位置不变。
-            val pairEnd =
-                if (keys.getOrNull(2)?.letter == true && !keys[0].letter &&
-                    !keys[1].letter && keys[0].units == keys[1].units
-                ) (2 * keys[0].units * pitch).roundToInt()
-                else 0
+            // 大写锁定与方括号等宽，余下的像素分给键间隙，保持 A 键的位置。
+            val prefixEnd = if (keys.first().code == VK_CAPITAL) (3 * keys.first().units * pitch).roundToInt() else 0
             keys.mapIndexed { ix, key ->
                 val l = (units * pitch).roundToInt()
                 units += key.units
                 val r = if (ix == keys.lastIndex) w else (units * pitch).roundToInt() - gap
-                if (pairEnd > 0 && ix < 2) {
-                    val half = pairEnd / 2
-                    val left = if (ix == 0) 0 else pairEnd - half
-                    Cell(key, left, y, (half - gap).coerceAtLeast(0), height)
+                if (prefixEnd > 0 && ix < 3) {
+                    val step = prefixEnd / 3
+                    val left = ix * step + minOf(ix, prefixEnd % 3)
+                    Cell(key, left, y, (step - gap).coerceAtLeast(0), height)
                 } else Cell(key, l, y, (r - l).coerceAtLeast(0), height)
             }
         }

@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
@@ -61,6 +62,7 @@ internal fun RemoteDeck(
     output: DeckInput.Output,
     settings: KeyboardSettings = KeyboardSettings(),
     menuOpen: Boolean = false,
+    capsLocked: Boolean = false,
 ) {
     val haptics by rememberUpdatedState(settings.haptics)
     val currentOutput by rememberUpdatedState(output)
@@ -222,7 +224,7 @@ internal fun RemoteDeck(
             modifier = Modifier.fillMaxSize(),
             content = {
                 keys.forEach { key ->
-                    val selected = key in pressed || key.action == DeckAction.FN && fn
+                    val selected = key in pressed || (key.code == VK_CAPITAL && capsLocked)
                     if (key.action == DeckAction.PAD)
                         PadFace(
                             key,
@@ -235,7 +237,11 @@ internal fun RemoteDeck(
                     else {
                         val menu = key.action == DeckAction.MENU
                         val face = if (menu && menuOpen) key.copy(label = "关闭会话菜单", icon = "deck_close") else key
-                        KeyFace(face, settings.theme, selected || (menu && menuOpen), active, tight, selectionHeld, symbolScale) {
+                        KeyFace(
+                            face, settings.theme, selected || (menu && menuOpen),
+                            active, tight, selectionHeld, symbolScale,
+                            fnLit = key.action == DeckAction.FN && fn,
+                        ) {
                             router.accessibilityTap(key)
                         }
                     }
@@ -327,6 +333,7 @@ private fun KeyFace(
     tight: Boolean,
     dragging: Boolean,
     symbolScale: Float,
+    fnLit: Boolean,
     tap: () -> Unit,
 ) {
     // 直接调整绘制颜色，避免拖动时为每个键帽创建离屏图层。
@@ -345,6 +352,8 @@ private fun KeyFace(
             .border(.5.dp, edge.copy(alpha = edge.alpha * opacity), shape)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
+                if (key.code == VK_CAPITAL) stateDescription = if (selected) "已开启" else "已关闭"
+                if (key.action == DeckAction.FN) stateDescription = if (fnLit) "已开启" else "已关闭"
                 if (!active && !localMenu) disabled()
                 onClick {
                     if (active || localMenu) {
@@ -371,6 +380,19 @@ private fun KeyFace(
                 if (tight) 10.sp else 14.sp
             }
             KeyLegend(key.label, labelColor, size)
+        }
+        // 指示灯独立于按压反馈，不参与键帽文字的定位。
+        if (fnLit) {
+            Canvas(Modifier.matchParentSize()) {
+                val radius = minOf(2.5.dp.toPx(), size.minDimension * .09f)
+                val inset = radius + 4.dp.toPx()
+                drawCircle(
+                    color = if (selected) theme.onAccent else theme.accent,
+                    radius = radius,
+                    center = Offset(size.width - inset, inset),
+                    alpha = opacity,
+                )
+            }
         }
     }
 }

@@ -1,5 +1,7 @@
 package io.todu.sremote
 
+internal const val VK_CAPITAL = 0x14
+
 /** 独立功能键需要设置扩展位，才能映射到正确的扫描码。 */
 internal fun rdpVirtualKey(vk: Int): Int =
     when (vk) {

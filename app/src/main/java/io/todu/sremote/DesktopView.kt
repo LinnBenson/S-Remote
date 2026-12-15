@@ -411,9 +411,22 @@ class DesktopView(context: Context) : View(context) {
             }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
-                return physical(event) || super.sendKeyEvent(event)
+                return imeEvent(event) || super.sendKeyEvent(event)
             }
         }
+    }
+
+    private fun imeEvent(event: KeyEvent): Boolean {
+        val plus = event.keyCode == KeyEvent.KEYCODE_PLUS || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ADD
+        // 部分输入法只在事件中附带 Shift 标记，例如加号对应的键码仍是等号。
+        if (event.action == KeyEvent.ACTION_DOWN && !event.isCtrlPressed &&
+            !event.isAltPressed && !event.isMetaPressed
+        ) {
+            val character = if (plus) '+'.code else event.unicodeChar
+            if (session?.tryImeCharacter(character) == true) return true
+        }
+        // 已按文本发送的键没有按下记录，RemoteKeys 会忽略对应的抬起事件。
+        return physical(event)
     }
 
     private fun physical(event: KeyEvent): Boolean {
@@ -433,6 +446,8 @@ class DesktopView(context: Context) : View(context) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> 0x25
                 KeyEvent.KEYCODE_DPAD_RIGHT -> 0x27
                 KeyEvent.KEYCODE_FORWARD_DEL -> 0x2E
+                KeyEvent.KEYCODE_CAPS_LOCK -> VK_CAPITAL
+                KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD -> 0x6B
                 KeyEvent.KEYCODE_SHIFT_LEFT -> 0xA0
                 KeyEvent.KEYCODE_SHIFT_RIGHT -> 0xA1
                 KeyEvent.KEYCODE_CTRL_LEFT -> 0xA2
@@ -459,11 +474,14 @@ class DesktopView(context: Context) : View(context) {
         return true
     }
 
+    private fun keyboardEvent(event: KeyEvent) =
+        if (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0) imeEvent(event) else physical(event)
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent) =
-        physical(event) || super.onKeyDown(keyCode, event)
+        keyboardEvent(event) || super.onKeyDown(keyCode, event)
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent) =
-        physical(event) || super.onKeyUp(keyCode, event)
+        keyboardEvent(event) || super.onKeyUp(keyCode, event)
 
     internal fun resetInput() {
         mouseGestures?.cancel()

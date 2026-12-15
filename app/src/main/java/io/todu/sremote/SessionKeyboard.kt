@@ -22,6 +22,7 @@ internal fun SessionKeyboard(
 
     key(epoch) {
         fun current() = epoch == session.inputEpoch.value
+        val capsLocked by session.capsLocked.collectAsState()
         RemoteDeck(
             fn,
             connected,
@@ -57,6 +58,7 @@ internal fun SessionKeyboard(
             },
             keyboardSettings,
             menuOpen,
+            capsLocked,
         )
     }
 }

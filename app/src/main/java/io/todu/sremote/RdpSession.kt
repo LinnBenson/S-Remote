@@ -195,12 +195,17 @@ class RdpSession(app: Application) :
         private set
 
     private val keyboardSendError = "远端按键未能发送。"
+    // 当前接口没有远端锁定状态回调，仅跟踪本次连接成功发出的按键。
+    private val _capsLocked = MutableStateFlow(false)
+    internal val capsLocked = _capsLocked.asStateFlow()
+
     private val keys = RemoteKeys { vk, down ->
         val id = instance
         val ok =
             id != 0L &&
                 _state.value == LinkState.CONNECTED &&
                 LibFreeRDP.sendKeyEvent(id, vk, down) // 实体按键发送扫描码，文本输入另走 Unicode 通道。
+        if (ok && down && vk == VK_CAPITAL) _capsLocked.update { !it }
         if (!ok && active()) notifyInput(keyboardSendError)
         ok
     }
@@ -337,6 +342,7 @@ class RdpSession(app: Application) :
             _state.value = LinkState.FAILED
             return
         }
+        _capsLocked.value = false
         instance = handle
         LibFreeRDP.register(handle, this)
         if (!runCatching { LibFreeRDP.connect(handle) }.getOrDefault(false)) {
@@ -712,6 +718,13 @@ class RdpSession(app: Application) :
         if (active() && epoch == _inputEpoch.value) keys.event(code, down, fromDeck = true)
     }
 
+    /** 输入法单独发送了修饰键时，继续走原始按键路径，避免重复按下 Shift。 */
+    internal fun tryImeCharacter(character: Int): Boolean {
+        if (character !in 0x20..0x7E || !keys.idle) return false
+        text(character.toChar().toString())
+        return true
+    }
+
     fun key(code: Int, down: Boolean) {
         if (active()) keys.event(code, down, fromDeck = false)
     }
@@ -764,7 +777,7 @@ class RdpSession(app: Application) :
         }
         if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
             if (!canTypeAsKeys(text)) offerRemoteCopy(text)
-            else if (!keys.typeAscii(text)) notifyInput(keyboardSendError)
+            else if (!keys.typeAscii(text, _capsLocked.value)) notifyInput(keyboardSendError)
             return
         }
         for (c in text) {
