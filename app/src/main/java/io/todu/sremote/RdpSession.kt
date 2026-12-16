@@ -62,6 +62,7 @@ enum class LinkState {
 class RdpSession(app: Application) :
     AndroidViewModel(app), LibFreeRDP.UIEventListener {
     private val appContext = app.applicationContext
+    internal val lan by lazy { LanKeyboard(appContext, viewModelScope) }
     private val main = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(LinkState.CLOSED)
     val state = _state.asStateFlow()
@@ -481,6 +482,7 @@ class RdpSession(app: Application) :
     }
 
     fun close() {
+        lan.stop()
         intentional = true
         generation++
         recovery.stop()
@@ -835,6 +837,14 @@ class RdpSession(app: Application) :
         if (!active() || !clipboardForeground || epoch != _inputEpoch.value) return
         if (!keys.chord(modifiers, code)) notifyInput(keyboardSendError)
     }
+
+    internal fun acceptsWeb(epoch: Long) = active() && clipboardForeground && epoch == _inputEpoch.value
+
+    internal fun webKey(code: Int, down: Boolean) =
+        active() && keys.webEvent(code, down)
+
+    internal fun webButton(right: Boolean, down: Boolean) =
+        active() && buttons.event(right, down, fromWeb = true)
 
     fun tapKey(code: Int) {
         deckKey(code, true)

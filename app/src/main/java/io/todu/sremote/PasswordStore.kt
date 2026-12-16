@@ -30,6 +30,13 @@ internal class PasswordStore(
 
     fun read(profile: Computer) = read(profile.id, profile.credentialIdentity())
 
+    // 已有密码无法解密时不能自动降级为免密服务。
+    fun readLanPassword(): String? =
+        if (prefs.contains("lan-keyboard")) read("lan-keyboard", "lan-keyboard") else ""
+
+    fun saveLanPassword(value: String) =
+        if (value.isEmpty()) remove("lan-keyboard") else save("lan-keyboard", "lan-keyboard", value)
+
     fun readVoiceKey() = read(VOICE_ID, VOICE_ID)
 
     fun saveVoiceKey(value: String) =

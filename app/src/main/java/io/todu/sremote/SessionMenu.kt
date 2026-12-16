@@ -28,6 +28,7 @@ internal fun BoxWithConstraintsScope.SessionMenu(
     voice: VoiceInput,
     startVoice: () -> Unit,
     settings: KeyboardSettings,
+    onDisconnect: () -> Unit,
     onType: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -138,6 +139,10 @@ internal fun BoxWithConstraintsScope.SessionMenu(
         shape = RoundedCornerShape(14.dp),
         color = dark.copy(alpha = .95f),
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(9.dp), content = content)
+        Column(Modifier.padding(9.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), content = content)
+            SessionMenuDivider()
+            MenuItem("断开连接", "x", onDisconnect)
+        }
     }
 }

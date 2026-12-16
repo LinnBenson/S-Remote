@@ -86,6 +86,8 @@ internal fun SettingsInput(
     label: String? = null,
     error: Boolean = false,
     enabled: Boolean = true,
+    fieldWidth: androidx.compose.ui.unit.Dp = 38.dp,
+    hint: String = "粘贴或输入密钥",
 ) {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
@@ -113,10 +115,10 @@ internal fun SettingsInput(
                 verticalAlignment = Alignment.CenterVertically) {
                 if (label != null) Text(label, Modifier.weight(1f), color = ink,
                     fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Box(if (secret) Modifier.fillMaxWidth() else Modifier.width(38.dp),
+                Box(if (secret) Modifier.fillMaxWidth() else Modifier.width(fieldWidth),
                     contentAlignment = if (secret) Alignment.CenterStart else Alignment.Center) {
                     if (value.isEmpty() && !focused)
-                        Text(if (secret) "粘贴或输入密钥" else "—", color = muted, fontSize = 14.sp)
+                        Text(if (secret) hint else "—", color = muted, fontSize = 14.sp)
                     input()
                 }
             }

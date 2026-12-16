@@ -19,23 +19,29 @@ internal fun rdpVirtualKey(vk: Int): Int =
 internal class RemoteKeys(private val send: (Int, Boolean) -> Boolean) {
     private val deck = linkedSetOf<Int>()
     private val physical = linkedSetOf<Int>()
+    private val web = linkedSetOf<Int>()
     private val pendingReleases = linkedSetOf<Int>()
 
-    val idle get() = deck.isEmpty() && physical.isEmpty()
+    val idle get() = deck.isEmpty() && physical.isEmpty() && web.isEmpty()
 
     fun isDeckDown(vk: Int) = vk in deck
 
-    fun event(vk: Int, down: Boolean, fromDeck: Boolean): Boolean {
-        if (!flushPendingReleases()) return false
-        val mine = if (fromDeck) deck else physical
-        val other = if (fromDeck) physical else deck
+    fun event(vk: Int, down: Boolean, fromDeck: Boolean) =
+        change(vk, down, if (fromDeck) deck else physical)
+
+    fun webEvent(vk: Int, down: Boolean) = change(vk, down, web)
+
+    private fun held(vk: Int) = vk in web || vk in deck || vk in physical
+
+    private fun change(vk: Int, down: Boolean, mine: MutableSet<Int>): Boolean {
+        if (!flushPendingReleases() && down) return false
         if ((vk in mine) == down) return true
         if (down) {
-            if (vk !in other && !send(rdpVirtualKey(vk), true)) return false
+            if (!held(vk) && !send(rdpVirtualKey(vk), true)) return false
             mine.add(vk)
         } else {
             mine.remove(vk)
-            if (vk !in other) {
+            if (!held(vk)) {
                 if (send(rdpVirtualKey(vk), false)) return true
                 pendingReleases.add(vk)
                 return false
@@ -71,9 +77,10 @@ internal class RemoteKeys(private val send: (Int, Boolean) -> Boolean) {
     }
 
     fun retainReleasesForReconnect() {
-        pendingReleases.addAll((deck + physical).reversed())
+        pendingReleases.addAll((deck + physical + web).reversed())
         deck.clear()
         physical.clear()
+        web.clear()
     }
 
     fun releaseAll(notifyRemote: Boolean) {

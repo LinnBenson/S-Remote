@@ -73,6 +73,16 @@ RDP 连接时，系统键盘优先使用 Unicode 输入。远端不支持时，�
 
 长按退格键会逐渐加快删除速度，方向键仍以固定速度连发。开启「设置 → 极速输入」后，普通按键松手即发送。此时请从触控板或按键间隙发起轻点后拖动，避免输入字符。
 
+### 局域网虚拟键盘
+
+在「设置 → 局域网虚拟键盘 → 端口与密码」中保存配置。密码最多 16 位，留空时网络内能访问该地址的设备可直接控制电脑。在设置中打开「键盘服务」，或在会话菜单中点「运行局域网键盘」，即可按已保存的配置启动。另一台设备扫码或用浏览器打开显示的地址。
+
+默认使用 HTTPS，请核对自签名证书的 SHA-256 指纹。若需要 HTTP，先停止服务，关闭「使用 HTTPS」并保存，再重新启动。HTTP 会明文传输密码和输入内容，仅在可信网络中使用。
+
+回到 S Remote 连接电脑。网页配对后，手机会临时收起键盘，网页沿用自绘键盘的主题、Fn 键层、组合键和触控板手势。普通键按下即输入，组合键请先按住修饰键，再按目标键。拖动小横条可调节下方触控板高度，横竖屏比例分别保存在当前浏览器。点击网页顶部的扬声器可切换四种按键音或关闭音效。默认静音，选择保存在当前浏览器。网页的 T 键可调用网页所在设备的输入法输入整段文字。浏览器断开后，手机恢复原来的键盘模式。
+
+一次只允许一台设备控制。服务监听所有网卡的 IPv4 端口，允许私有地址、链路本地地址、回环和共享地址段（100.64.0.0/10）接入。可切换二维码地址，切换网络后点「刷新地址」。使用 VPN 时请允许局域网访问。可在会话菜单中停止服务，退出会话或将应用切到后台也会停止服务。
+
 ### 虚拟功能键映射
 
 在「设置 → 会话 → 虚拟功能键映射」中，可以给 Ctrl、Win、Alt、Shift、Tab 和 Esc 各绑定一个不同的符号，留空表示不绑定。映射仅在系统键盘直接输入时生效。
@@ -151,5 +161,6 @@ sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'cmak
 在「设置 → 关于 S Remote → 开源许可」中可离线查看各组件的许可原文。
 
 - [FreeRDP](app/src/main/assets/licenses/FreeRDP-LICENSE.txt) 使用 Apache-2.0 许可。Android Java JNI 适配文件保留 [MPL-2.0](app/src/main/assets/licenses/MPL-2.0.txt) 许可。
+- 二维码使用 ZXing Core 生成，采用 Apache-2.0 许可。
 - 图标来自 [Lucide](app/src/main/assets/licenses/Lucide-LICENSE.txt)。
 - [OpenSSL](app/src/main/assets/licenses/OpenSSL.txt)、[OpenH264](app/src/main/assets/licenses/OpenH264.txt) 和 [uriparser](app/src/main/assets/licenses/uriparser.txt) 的许可随应用分发。

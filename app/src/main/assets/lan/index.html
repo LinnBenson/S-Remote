@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>S Remote · 局域网键盘</title>
+<link rel="stylesheet" href="/deck.css">
+<script defer src="/sounds.js"></script>
+<script defer src="/deck.js"></script>
+<main>
+  <header>
+    <strong>S Remote</strong><span id="status" role="status">局域网键盘</span>
+    <label id="speaker">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 9h4l5-4v14l-5-4H3z"/>
+        <path class="mute" d="m16 10 5 5m0-5-5 5"/>
+        <path class="waves" d="M16 9q3 3 0 6m3-9q6 6 0 12"/>
+      </svg>
+      <select id="sound" aria-label="按键音效">
+        <option value="off">关闭</option>
+        <option value="01-soft">轻柔键音</option>
+        <option value="02-wood">木质敲击</option>
+        <option value="03-click">机械键音</option>
+        <option value="04-digital">电子键音</option>
+      </select>
+    </label>
+    <button id="expand" aria-label="切换全屏">⛶</button>
+    <button id="leave" hidden>断开</button>
+  </header>
+  <section id="deck" hidden aria-label="虚拟键盘"></section>
+  <section id="waiting" hidden><div aria-hidden="true">⌨</div>请在 S Remote 中连接电脑</section>
+  <form id="login">
+    <div class="mark" aria-hidden="true">⌨</div>
+    <h1>连接键盘</h1>
+    <input id="password" type="password" placeholder="连接密码" aria-label="连接密码" autocomplete="current-password" required maxlength="16">
+    <button class="primary">连接</button>
+  </form>
+  <dialog id="editor">
+    <textarea id="message" maxlength="4096" placeholder="输入文字…" aria-label="输入文字"></textarea>
+    <div id="failure" role="alert"></div>
+    <footer><button id="cancel">取消</button><button id="send" class="primary">输入到电脑</button></footer>
+  </dialog>
+</main>
+</html>

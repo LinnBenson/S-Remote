@@ -298,6 +298,7 @@ internal fun QualitySettings(editing: Computer, update: (Computer) -> Unit, avc:
 
 @Composable
 internal fun KeyboardPreferences(
+    lan: LanKeyboard,
     keyboardSettings: KeyboardSettings,
     updateKeyboard: (KeyboardSettings) -> Unit,
     chooseTheme: () -> Unit,
@@ -339,6 +340,7 @@ internal fun KeyboardPreferences(
         }
     }
     VoicePreferences()
+    LanSettings(lan)
     GroupName("会话")
     Group {
         ToggleRow("连接时保持屏幕常亮", keyboardSettings.keepAwake, "monitor") {

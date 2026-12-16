@@ -1,0 +1,49 @@
+* {box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+:root {--base:#eef3f9;--ink:#19263c;--hint:#546683;--accent:#225bda;--on:white}
+body {margin:0; background:var(--base); color:var(--ink); font:15px system-ui,sans-serif; overscroll-behavior:none}
+main {display:flex; flex-direction:column; height:100vh; height:100dvh;
+ padding:max(4px,env(safe-area-inset-top)) max(4px,env(safe-area-inset-right)) max(4px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left))}
+header,footer {display:flex; align-items:center; gap:10px; padding:0 6px; font-size:13px}
+header {min-height:34px; margin-bottom:4px; user-select:none}
+#status {color:var(--hint); flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+input,textarea,button {font:inherit; border:none; border-radius:12px; color:inherit}
+button {background:none; cursor:pointer; touch-action:manipulation; font-weight:600; min-height:32px}
+#expand {font-size:20px}
+#leave {color:var(--hint)}
+#login,dialog {width:min(92%,360px); margin:auto; background:white; color:#19263c; border:none; border-radius:24px; padding:22px; box-shadow:0 12px 48px #132a5314}
+.mark {font-size:30px; color:#225bda}
+h1 {font-size:22px; margin:6px 0 20px}
+input,textarea {width:100%; padding:14px; font-size:16px; background:#eef3f9; outline-color:#225bda; margin-bottom:14px}
+textarea {height:min(120px,28vh); resize:none}
+.primary {background:#225bda;color:white; padding:12px; flex:1}
+#login button {width:100%}
+dialog::backdrop {background:#10213a55}
+#deck {position:relative; flex:1; min-height:0; overflow:hidden; touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none}
+.key {position:absolute; display:flex; gap:1px; flex-direction:column; justify-content:center; align-items:center; overflow:hidden;
+ border-radius:clamp(4px,1.4vmin,12px); box-shadow:inset 0 0 0 1px #42567720; line-height:1.1; pointer-events:none}
+.key small {color:var(--hint); font-size:.72em}
+.key:not(.surface):is(.pad,.lit,.press) {background:var(--accent)!important;color:var(--on)}
+.key:is(.lit,.press,.active) small {color:inherit}
+.key.dot::after {content:""; position:absolute; top:8%; right:10%; width:4px; height:4px; border-radius:50%; background:currentColor}
+.mouse {width:1em;height:1.48em; border:.11em solid; border-radius:.55em; position:relative; color:inherit}
+.mouse::before {content:""; position:absolute; top:0; left:0; width:50%; height:42%; background:currentColor; border-radius:.5em 0 0 0}
+.right {transform:scaleX(-1)}
+@media(max-height:360px){header {min-height:26px; margin:0} header button {min-height:26px} #login{padding:12px} .mark{display:none} h1{margin:0 0 8px}}
+@media(max-width:340px){header strong {display:none}}
+.key svg {width:1em; height:1em; fill:none; stroke:currentColor; stroke-linejoin:round; stroke-linecap:round}
+#waiting {margin:auto; text-align:center; color:var(--hint)}
+#waiting div {font-size:54px; color:var(--accent); margin-bottom:10px}
+#divider {position:absolute; left:0; width:100%; padding:0; margin:0; appearance:none; -webkit-appearance:none; touch-action:none; cursor:ns-resize; background:transparent}
+#divider::-webkit-slider-thumb {appearance:none; -webkit-appearance:none; width:0; height:0}
+#divider::-moz-range-thumb {width:0; height:0; border:0}
+#divider {background:linear-gradient(var(--hint),var(--hint)) center / 44px 4px no-repeat; opacity:.6}
+#divider:active,#divider:focus-visible {opacity:1; background-image:linear-gradient(var(--accent),var(--accent))}
+body {-webkit-user-select:none; user-select:none; -webkit-touch-callout:none}
+input[type=password],textarea {-webkit-user-select:text; user-select:text; -webkit-touch-callout:default}
+#failure:not(:empty) {color:#b42332; margin-bottom:12px; font-size:14px}
+#speaker {position:relative; display:grid; place-items:center; width:34px; height:32px; color:var(--hint); border-radius:9px}
+#speaker:focus-within {outline:2px solid var(--accent)}
+#speaker svg {width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round}
+#speaker.enabled {color:var(--accent)}
+#speaker.enabled .mute,#speaker:not(.enabled) .waves {display:none}
+#sound {position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; font-size:16px}

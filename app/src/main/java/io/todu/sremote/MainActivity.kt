@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (!isChangingConfigurations) session.lan.stop()
         session.setVisible(false)
         super.onStop()
     }

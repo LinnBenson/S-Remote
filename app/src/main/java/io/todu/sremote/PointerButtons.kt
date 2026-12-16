@@ -3,16 +3,19 @@ package io.todu.sremote
 /** 主线程维护已成功按下的鼠标键，断网期间未发出的抬起在恢复后补发。 */
 internal class PointerButtons(private val send: (Boolean, Boolean) -> Boolean) {
     private val pressed = mutableSetOf<Boolean>()
+    private val web = mutableSetOf<Boolean>()
     private val pending = mutableSetOf<Boolean>()
 
-    fun event(right: Boolean, down: Boolean): Boolean {
-        if (!flush()) return false
-        if (down == (right in pressed)) return true
-        val sent = send(right, down)
+    fun event(right: Boolean, down: Boolean, fromWeb: Boolean = false): Boolean {
+        if (!flush() && down) return false
+        val mine = if (fromWeb) web else pressed
+        val other = if (fromWeb) pressed else web
+        if (down == (right in mine)) return true
+        val sent = right in other || send(right, down)
         if (down) {
-            if (sent) pressed.add(right)
+            if (sent) mine.add(right)
         } else {
-            pressed.remove(right)
+            mine.remove(right)
             if (!sent) pending.add(right)
         }
         return sent
@@ -20,7 +23,9 @@ internal class PointerButtons(private val send: (Boolean, Boolean) -> Boolean) {
 
     fun release(sendNow: Boolean) {
         pending.addAll(pressed)
+        pending.addAll(web)
         pressed.clear()
+        web.clear()
         if (sendNow) flush()
     }
 
@@ -35,6 +40,7 @@ internal class PointerButtons(private val send: (Boolean, Boolean) -> Boolean) {
 
     fun clear() {
         pressed.clear()
+        web.clear()
         pending.clear()
     }
 }

@@ -71,6 +71,8 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
     val vnc = device?.vnc == true
     val resize = !vnc || device?.vncResize == true
     val inner = resize && device?.usesInner(layout) == true
+    val client = session.lan.peer
+    var temporaryMode by remember(client, layout) { mutableStateOf(KeyboardMode.HIDDEN) }
     SessionScreen(
         session,
         fold,
@@ -86,9 +88,10 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
         device?.keyboardHeights?.get(layout) ?: device?.keyboardFraction,
         mouse = device?.mouseLayouts?.contains(layout) == true,
         onMouseModeChange = { enabled -> setMouseMode(layout, enabled) },
-        keyboardMode = device?.keyboardModes?.get(layout) ?: KeyboardMode.DECK,
+        keyboardMode = if (client != null) temporaryMode else device?.keyboardModes?.get(layout) ?: KeyboardMode.DECK,
         setKeyboardMode = { mode ->
-            storeSessionPreference { it.copy(keyboardModes = it.keyboardModes + (layout to mode)) }
+            if (client != null) temporaryMode = mode
+            else storeSessionPreference { it.copy(keyboardModes = it.keyboardModes + (layout to mode)) }
         },
         initialFn = candidate?.keyboardFn ?: false,
         keyboardSettings = keyboardSettings,
@@ -202,6 +205,7 @@ private fun ComputerState.SettingsPages(session: RdpSession, requestMic: () -> U
                 "clipboard" -> ClipboardSettings(editing, { editing = it })
                 "settings" ->
                     KeyboardPreferences(
+                        session.lan,
                         keyboardSettings,
                         ::updateKeyboard,
                         chooseTheme = { screen = "keyboardTheme" },

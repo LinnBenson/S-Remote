@@ -91,6 +91,17 @@ internal fun SessionScreen(
     var originY by remember { mutableFloatStateOf(0f) }
     val deckExpanded = keyboardMode == KeyboardMode.DECK
     var typing by remember(session, inputEpoch, state) { mutableStateOf(false) }
+    val lan = session.lan
+    val client = lan.peer
+    if (client != null && visible && state == LinkState.CONNECTED && !typing && voice.stage == VoiceStage.IDLE) {
+        DisposableEffect(client, inputEpoch, keyboardSettings, layout) {
+            val deck = LanDeck(session, client, keyboardSettings, inputEpoch, fn, vnc, toggleMenu)
+            lan.attach(client, deck)
+            onDispose { if (lan.deck === deck) lan.detach() }
+        }
+        val caps by session.capsLocked.collectAsState()
+        LaunchedEffect(client, caps) { client.offer("caps " + if (caps) "1" else "0") }
+    }
     val ime = rememberSessionIme(voice, typing || voice.editing)
     val imeVisible = ime.visible
     val systemSelected = keyboardMode == KeyboardMode.SYSTEM
@@ -101,6 +112,7 @@ internal fun SessionScreen(
 
     fun selectKeyboard(mode: KeyboardMode) {
         open = false
+        lan.deck?.cancel()
         session.releaseKeys()
         setKeyboardMode(mode)
     }
@@ -187,6 +199,7 @@ internal fun SessionScreen(
                         v.session = session
                         v.relativeMode = mouse
                         v.deckVisible = showDeck
+                        v.webKeyboardConnected = client != null
                         v.keepScreenOn = keyboardSettings.keepAwake && visible && state == LinkState.CONNECTED
                         v.mouseSettings = keyboardSettings
                         v.showEntireAtBase = vnc || fitting || (!showDeck && autoResize)
@@ -208,7 +221,7 @@ internal fun SessionScreen(
                 BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(controlInsets)) {
                     if (systemIme && !open) VirtualKeyBadge(desktop)
                     SessionMenu(open, showDeck, toggleMenu, systemSelected, toggleSystemKeyboard,
-                        voice, startVoice, keyboardSettings, onType = { typing = state == LinkState.CONNECTED }) {
+                        voice, startVoice, keyboardSettings, onDisconnect = exit, onType = { typing = state == LinkState.CONNECTED }) {
                         // 即使两块屏的已保存尺寸相同，也不能沿用另一块屏未提交的输入。
                         if (vnc && !vncResizable) {
                             source?.let { (w, h) ->
@@ -253,8 +266,9 @@ internal fun SessionScreen(
                                 saveZoom(it)
                             }
                         }
-                        SessionMenuDivider()
-                        MenuItem("断开连接", "x", exit)
+                        val lanActive = lan.running || lan.starting
+                        MenuItem(if (lanActive) "停止局域网键盘" else "运行局域网键盘", "keyboard", lan::toggle)
+                        if (lan.error.isNotEmpty()) Text(lan.error, color = androidx.compose.ui.graphics.Color.White)
                     }
                     // 小窗口里菜单可能占满视口，关闭菜单后再显示远端提示。
                     if (!open && state == LinkState.CONNECTED) {

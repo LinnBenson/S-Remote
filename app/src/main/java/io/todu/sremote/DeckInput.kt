@@ -34,6 +34,7 @@ internal class DeckInput(
     private val output: Output,
     private val holdMs: Long = 500,
     private val instant: Boolean = false,
+    private val separatePad: Boolean = false,
 ) {
     interface Output {
         fun key(vk: Int, down: Boolean)
@@ -149,7 +150,7 @@ internal class DeckInput(
             pending = null
             // 轻触触控板或按键间隙后都允许再次按下拖动。
             // 第二次落点允许少量偏移，即使落在相邻按键上也能继续拖动。
-            val pointerAnchor = t?.pointerAnchor == true
+            val pointerAnchor = t?.pointerAnchor == true && (!separatePad || key?.action == DeckAction.PAD)
             val sameOrigin =
                 zoneRight != true &&
                     (key == t?.key ||
@@ -166,7 +167,10 @@ internal class DeckInput(
                     t
                 else null
             if (armed != t) emit(t)
-            holdAt = if (key != null) now + holdMs else null
+            // 网页按键区只处理按键，长按修饰键、退格和方向键仍沿用原行为。
+            val timed = !separatePad || key?.action == DeckAction.PAD ||
+                key?.action == DeckAction.MODIFIER || key?.code == 0x08 || (key?.code ?: 0) in 0x25..0x28
+            holdAt = if (key != null && timed) now + holdMs else null
         } else {
             // 第二根手指按下后，转入组合键、滚动或右键判断。
             flushArmed()
@@ -178,7 +182,7 @@ internal class DeckInput(
         if (key?.action == DeckAction.MODIFIER && (mode == Mode.CANDIDATE || mode == Mode.KEYS)) {
             // 后按下的修饰键也要应用到仍在按住且尚未发送的按键。
             active.values
-                .filter { it !== f && !it.moved && it.key?.action == DeckAction.KEY }
+                .filter { it !== f && !it.moved && !it.used && it.key?.action == DeckAction.KEY }
                 .forEach { prior ->
                     val amended = prior.copy(modifiers = prior.modifiers + f)
                     active[prior.start.id] = amended
@@ -206,11 +210,14 @@ internal class DeckInput(
                 if (heldModifiers.add(vk)) output.key(vk, true)
             }
         }
+        // 网页键帽不参与鼠标手势。按落指顺序提交，避免快速交替输入时后按先松导致乱序。
+        if (separatePad && key?.action == DeckAction.KEY) commitKey(f)
         if (active.size == 2) setScrollBaseline()
         updateHighlight()
     }
 
     fun motion(points: List<Point>) {
+        if (separatePad && cycle.firstOrNull()?.key?.action != DeckAction.PAD) return
         if (mode == Mode.KEYS || mode == Mode.LONG_PRESS) return
         val previousMode = mode
         for (finger in active.values) finger.previous = finger.last
@@ -301,13 +308,22 @@ internal class DeckInput(
             releaseDrag()
             mode = Mode.SCROLL
         }
+        if (separatePad && f.used && f.key?.action == DeckAction.KEY) {
+            // 已在落指时发送，松手只做清理。持续按住修饰键时不累积已结束的普通键。
+            cycle.remove(f)
+            if (active.isEmpty()) releaseModifiers()
+            updateHighlight()
+            return
+        }
         if (mode == Mode.CANDIDATE && cycle.size == 1) {
             when {
                 f.moved -> flushArmed()
                 f.key?.action == DeckAction.MODIFIER && now - f.downAt >= holdMs -> {
                     toggleModifier(f.key)
                 }
-                f.key != null && now - f.downAt >= holdMs -> handleHold(f.key, now, false)
+                f.key != null && now - f.downAt >= holdMs &&
+                    (!separatePad || f.key.action == DeckAction.PAD || f.key.code == 0x08 || f.key.code in 0x25..0x28) ->
+                    handleHold(f.key, now, false)
                 else -> solo(f, now)
             }
         } else if (mode == Mode.CANDIDATE && possiblePair()) {
@@ -328,6 +344,7 @@ internal class DeckInput(
                 output.key(f.key.code, false)
         }
         if (active.isEmpty()) releaseModifiers()
+        if (separatePad && mode == Mode.KEYS) cycle.remove(f)
         updateHighlight()
     }
 
@@ -351,7 +368,7 @@ internal class DeckInput(
             DeckAction.FN,
             DeckAction.MENU -> tap(f.key, feedback = !f.feedbackOnDown)
             else -> {
-                if (instant || latched.isNotEmpty()) {
+                if (instant || separatePad || latched.isNotEmpty()) {
                     tap(f.key, feedback = false)
                     return
                 }
@@ -432,7 +449,7 @@ internal class DeckInput(
     }
 
     private fun possiblePair() =
-        cycle.size == 2 &&
+        cycle.size == 2 && (!separatePad || cycle.first().key?.action == DeckAction.PAD) &&
             cycle[1].downAt - cycle[0].downAt <= PAIR_DOWN_MS &&
             cycle.none { it.moved } &&
             (cycle.any { it.key?.action == DeckAction.GAP } ||
@@ -574,6 +591,12 @@ internal class DeckInput(
     }
 
     private fun updateHighlight() {
+        // 网页就地显示按压反馈，仅同步需要跨手势保留的选中状态。
+        if (separatePad) {
+            output.highlight(latched.toSet())
+            output.highlightPadButton(if (mode == Mode.DRAG && dragRight) true else null)
+            return
+        }
         val visible = if (mode == Mode.CANDIDATE || mode == Mode.KEYS || mode == Mode.REPEAT) {
             buildSet {
                 addAll(latched)
