@@ -255,11 +255,11 @@ internal fun SessionScreen(
                         InputModes(mouse, onMouseModeChange)
                         MenuItem(
                             if (showDeck) "收起自绘键盘" else "展开自绘键盘",
-                            if (showDeck) "chevrondown" else "keyboard",
+                            "keyboard_deck",
                         ) {
                             selectKeyboard(if (showDeck) KeyboardMode.HIDDEN else KeyboardMode.DECK)
                         }
-                        MenuItem(if (systemSelected) "收起系统键盘" else "弹出系统键盘", "keyboard", toggleSystemKeyboard)
+                        MenuItem(if (systemSelected) "收起系统键盘" else "弹出系统键盘", "keyboard_system", toggleSystemKeyboard)
                         if (state == LinkState.CONNECTED) key(layout) {
                             LocalZoomSlider(zoom, preview = { desktop?.resetZoom(it) }) {
                                 zoom = it
@@ -267,7 +267,7 @@ internal fun SessionScreen(
                             }
                         }
                         val lanActive = lan.running || lan.starting
-                        MenuItem(if (lanActive) "停止局域网键盘" else "运行局域网键盘", "keyboard", lan::toggle)
+                        MenuItem(if (lanActive) "停止局域网键盘" else "运行局域网键盘", "network", lan::toggle)
                         if (lan.error.isNotEmpty()) Text(lan.error, color = androidx.compose.ui.graphics.Color.White)
                     }
                     // 小窗口里菜单可能占满视口，关闭菜单后再显示远端提示。

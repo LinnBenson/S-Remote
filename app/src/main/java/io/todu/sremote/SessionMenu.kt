@@ -72,7 +72,7 @@ internal fun BoxWithConstraintsScope.SessionMenu(
             Row {
                 if (!open) {
                     FloatingControl(
-                        R.drawable.sr_keyboard, if (systemIme) "收起系统键盘" else "弹出系统键盘",
+                        R.drawable.sr_keyboard_system, if (systemIme) "收起系统键盘" else "弹出系统键盘",
                         Modifier.size(buttonHit), toggleSystemKeyboard,
                         iconOffset = inset, active = systemIme, onDrag = dragControls,
                     )

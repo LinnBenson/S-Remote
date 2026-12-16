@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun SessionMenuDivider() {
@@ -24,7 +23,7 @@ internal fun SessionMenuDivider() {
 @Composable
 internal fun InputModes(mouse: Boolean, select: (Boolean) -> Unit) {
     SessionMenuDivider()
-    Text("输入模式", color = Color(0xffbac9dd), fontSize = 12.sp, modifier = Modifier.padding(4.dp))
+    Spacer(Modifier.height(4.dp))
     val switchShape = RoundedCornerShape(12.dp)
     Row(
         Modifier.fillMaxWidth()

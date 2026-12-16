@@ -251,11 +251,14 @@ internal fun QualitySettings(editing: Computer, update: (Computer) -> Unit, avc:
             "network",
             listOf("自动", "低带宽", "局域网"),
             Network.entries,
+            description = "自动模式会参考当前带宽。",
         ) {
             update(editing.copy(network = it))
         }
         DividerLine()
-        ToggleRow("远端视觉效果", editing.effects, "monitor") { update(editing.copy(effects = it)) }
+        ToggleRow("远端视觉效果", editing.effects, "monitor", "关闭可隐藏壁纸、减少动画。") {
+            update(editing.copy(effects = it))
+        }
     }
     GroupName("色深")
     Group {
@@ -290,6 +293,7 @@ internal fun QualitySettings(editing: Computer, update: (Computer) -> Unit, avc:
             "monitor",
             FrameRefresh.entries.map { it.label },
             FrameRefresh.entries,
+            description = "降低刷新频率可省电，不省流量。",
         ) {
             update(editing.copy(frameRefresh = it))
         }
@@ -307,7 +311,7 @@ internal fun KeyboardPreferences(
 
     GroupName("键盘与触控板")
     Group {
-        Setting("键盘主题", keyboardSettings.theme.title, "keyboard", chooseTheme)
+        Setting("键盘主题", keyboardSettings.theme.title, "keyboard_deck", action = chooseTheme)
         DividerLine()
         Choice(
             "按键振动",
@@ -317,7 +321,7 @@ internal fun KeyboardPreferences(
             KeyboardHaptics.entries,
         ) { updateKeyboard(keyboardSettings.copy(haptics = it)) }
         DividerLine()
-        ToggleRow("极速输入", keyboardSettings.instant, "zap") {
+        ToggleRow("极速输入", keyboardSettings.instant, "zap", "普通按键松手即发送。") {
             updateKeyboard(keyboardSettings.copy(instant = it))
         }
         DividerLine()

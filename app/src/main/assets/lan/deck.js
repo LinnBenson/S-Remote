@@ -245,7 +245,7 @@ function render(layout) {
       }
       key.append(icon ? drawIcon(icon) : text)
     }
-    key.classList.toggle('dot',label === 'Fn' && layout.numbers || icon === 'capslock' && caps)
+    key.classList.toggle('dot', (label === 'Fn' && !layout.numbers) || (icon === 'capslock' && caps))
     key.bounds = [x,y,x+w,y+h]
     return key
   })

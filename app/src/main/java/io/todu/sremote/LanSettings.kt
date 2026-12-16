@@ -28,7 +28,7 @@ internal fun LanSettings(lan: LanKeyboard) {
     val running = lan.running
     GroupName("局域网虚拟键盘")
     Group {
-        ToggleRow("键盘服务", running || lan.starting, "keyboard") { lan.toggle() }
+        ToggleRow("键盘服务", running || lan.starting, "network") { lan.toggle() }
         if (!running && !lan.starting) {
             DividerLine()
             val protocol = if (lan.secure) "HTTPS" else "HTTP"
@@ -101,7 +101,7 @@ internal fun LanSettings(lan: LanKeyboard) {
             password = lan.savedPassword()
             loaded = true
         }
-        SettingsDialog("局域网虚拟键盘", "keyboard", "保存",
+        SettingsDialog("局域网虚拟键盘", "network", "保存",
             port.toIntOrNull() in 1024..65535 && loaded && password.length <= 16,
             { edit = false }, { lan.save(port.toInt(), password, useTls) { edit = false } }, busy = lan.saving) {
             SettingsInput(port, { port = it.filter(Char::isDigit).take(5) }, label = "端口",

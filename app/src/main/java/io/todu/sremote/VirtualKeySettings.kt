@@ -31,7 +31,12 @@ internal fun VirtualKeySetting() {
     val context = LocalContext.current
     var saved by remember { mutableStateOf(virtualKeyBindings(context)) }
     var open by remember { mutableStateOf(false) }
-    Setting("虚拟功能键映射", if (saved.isEmpty()) "未设置" else "已设置 ${saved.size} 项", "keyboard") {
+    Setting(
+        "虚拟功能键映射",
+        if (saved.isEmpty()) "未设置" else "已设置 ${saved.size} 项",
+        "keyboard_system",
+        description = "用符号代替 Ctrl、Alt 等键。",
+    ) {
         open = true
     }
     if (!open) return
@@ -46,7 +51,7 @@ internal fun VirtualKeySetting() {
         else -> null
     }
     SettingsDialog(
-        title = "虚拟功能键映射", icon = "keyboard", confirm = "保存",
+        title = "虚拟功能键映射", icon = "keyboard_system", confirm = "保存",
         enabled = error == null, dismiss = { open = false },
         save = {
             context.getSharedPreferences("virtual_keys", Context.MODE_PRIVATE).edit {

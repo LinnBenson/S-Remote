@@ -338,7 +338,7 @@ private fun ColumnScope.AboutPage(onLicenses: () -> Unit) {
             }
         }
         DividerLine()
-        Setting("开源许可", null, "info", onLicenses)
+        Setting("开源许可", null, "info", action = onLicenses)
     }
     Spacer(Modifier.height(14.dp))
     OpenSourceSupport()

@@ -119,10 +119,24 @@ internal fun Field(
 }
 
 @Composable
+private fun RowScope.SettingLabel(label: String, description: String?) {
+    if (description == null) {
+        Text(label, Modifier.weight(1f), fontSize = 14.sp, color = ink)
+        return
+    }
+    Column(Modifier.weight(1f).padding(vertical = 9.dp).padding(end = 8.dp)) {
+        Text(label, fontSize = 14.sp, color = ink)
+        Spacer(Modifier.height(2.dp))
+        Text(description, fontSize = 12.sp, lineHeight = 17.sp, color = muted)
+    }
+}
+
+@Composable
 internal fun Setting(
     label: String,
     value: String? = null,
     icon: String? = null,
+    description: String? = null,
     action: (() -> Unit)? = null,
 ) {
     Row(
@@ -136,7 +150,7 @@ internal fun Setting(
             SIcon(icon)
             Spacer(Modifier.width(10.dp))
         }
-        Text(label, modifier = Modifier.weight(1f), fontSize = 14.sp, color = ink)
+        SettingLabel(label, description)
         if (value != null) Text(value, fontSize = 12.sp, color = muted)
         if (action != null) {
             Spacer(Modifier.width(6.dp))
@@ -164,7 +178,13 @@ internal fun SliderSetting(label: String, value: Int, range: IntRange, unit: Str
 }
 
 @Composable
-internal fun ToggleRow(label: String, state: Boolean, icon: String?, change: (Boolean) -> Unit) {
+internal fun ToggleRow(
+    label: String,
+    state: Boolean,
+    icon: String?,
+    description: String? = null,
+    change: (Boolean) -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -173,7 +193,7 @@ internal fun ToggleRow(label: String, state: Boolean, icon: String?, change: (Bo
             SIcon(icon)
             Spacer(Modifier.width(10.dp))
         }
-        Text(label, Modifier.weight(1f), fontSize = 14.sp, color = ink)
+        SettingLabel(label, description)
         Switch(checked = state, onCheckedChange = change)
     }
 }
@@ -199,11 +219,12 @@ internal fun <T> Choice(
     icon: String,
     labels: List<String>,
     values: List<T>,
+    description: String? = null,
     change: (T) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
-        Setting(label, value, icon) { open = true }
+        Setting(label, value, icon, description) { open = true }
         DropdownMenu(open, onDismissRequest = { open = false }) {
             labels.zip(values).forEach { (k, v) ->
                 DropdownMenuItem(

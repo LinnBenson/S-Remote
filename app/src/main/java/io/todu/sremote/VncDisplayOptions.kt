@@ -9,7 +9,11 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ComputerState.VncDisplayOptions() {
     Group {
-        Choice("显示区域", editing.vncArea.label, "monitor", VncArea.entries.map { it.label }, VncArea.entries) {
+        Choice(
+            "显示区域", editing.vncArea.label, "monitor",
+            VncArea.entries.map { it.label }, VncArea.entries,
+            description = "选择单屏或自定义区域。",
+        ) {
             editing = editing.copy(vncArea = it, vncResize = it.allowsResize && editing.vncResize)
         }
         if (editing.vncArea == VncArea.CUSTOM) {

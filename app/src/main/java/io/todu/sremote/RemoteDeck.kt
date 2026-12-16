@@ -277,7 +277,7 @@ internal fun RemoteDeck(
                             face, settings.theme, selected || (menu && menuOpen),
                             active, tight, selectionHeld, symbolScale,
                             cancelling = recording && voice?.sliding == true,
-                            fnLit = key.action == DeckAction.FN && fn,
+                            fnLit = key.action == DeckAction.FN && !fn,
                         ) {
                             if (key.action == DeckAction.VOICE) beginVoice() else router.accessibilityTap(key)
                         }
