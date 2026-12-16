@@ -557,7 +557,7 @@ class DesktopView(context: Context) : View(context) {
                 in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 0x41 + k - KeyEvent.KEYCODE_A
                 in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> 0x30 + k - KeyEvent.KEYCODE_0
                 in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 0x70 + k - KeyEvent.KEYCODE_F1
-                KeyEvent.KEYCODE_ENTER -> 0x0D
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x0D
                 KeyEvent.KEYCODE_TAB -> 0x09
                 KeyEvent.KEYCODE_SPACE -> 0x20
                 KeyEvent.KEYCODE_DEL -> 0x08

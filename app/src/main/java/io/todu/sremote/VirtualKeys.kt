@@ -28,17 +28,20 @@ internal class VirtualKeys(
 
     private fun flushAction() {
         val action = pending.lastOrNull() ?: return
-        if (!action.modifier) {
-            clear()
-            send(emptyList(), action.code)
-        }
+        if (!action.modifier) sendSingle(action)
+    }
+
+    private fun sendSingle(key: VirtualKey) {
+        clear()
+        send(emptyList(), key.code)
     }
 
     /** 返回 false 时走原有文字输入路径，整段粘贴不解析为快捷键。 */
     fun text(value: String): Boolean {
         if (value.isEmpty()) return false
-        // 有些输入法把退格和 Esc 作为控制字符提交。
+        // 有些输入法直接提交控制字符，回车也可能是两个字符。
         when (value) {
+            "\r", "\n", "\r\n" -> return press(13)
             "\b" -> return press(8)
             "\u001b" -> return press(27)
         }
@@ -71,6 +74,11 @@ internal class VirtualKeys(
     /** 退格优先撤销最后一个缓存键，其余按键结束本次组合。 */
     fun press(code: Int): Boolean {
         if (pending.isEmpty()) return false
+        // 单键时回车仅作确认，先取消 Tab、Esc 的延迟任务，避免重复发送。
+        if (code == 13 && pending.size == 1) {
+            sendSingle(pending.first())
+            return true
+        }
         if (code == 8) {
             if (!pending.removeAt(pending.lastIndex).modifier) cancel(delayed)
             update()
