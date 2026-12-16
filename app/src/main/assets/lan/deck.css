@@ -1,5 +1,6 @@
 * {box-sizing:border-box; -webkit-tap-highlight-color:transparent}
 :root {--base:#eef3f9;--ink:#19263c;--hint:#546683;--accent:#225bda;--on:white}
+html,body,main,dialog {touch-action:pan-x pan-y}
 body {margin:0; background:var(--base); color:var(--ink); font:15px system-ui,sans-serif; overscroll-behavior:none}
 main {display:flex; flex-direction:column; height:100vh; height:100dvh;
  padding:max(4px,env(safe-area-inset-top)) max(4px,env(safe-area-inset-right)) max(4px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left))}

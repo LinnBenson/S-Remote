@@ -1,4 +1,17 @@
 'use strict'
+// 仅拦截页面缩放，触控板继续使用 Pointer Events 处理双指滚动。
+document.addEventListener('gesturestart', e => e.preventDefault(), {passive:false})
+document.addEventListener('wheel', e => {
+  if (e.ctrlKey || e.metaKey) e.preventDefault()
+}, {passive:false})
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return
+  if (['+', '=', '-', '0'].includes(e.key) ||
+      ['NumpadAdd', 'NumpadSubtract', 'Digit0', 'Numpad0'].includes(e.code)) {
+    e.preventDefault()
+  }
+})
+
 const el = id => document.getElementById(id)
 const deck = el('deck'), login = el('login'), editor = el('editor')
 const statusText = text => { el('status').textContent = text }
