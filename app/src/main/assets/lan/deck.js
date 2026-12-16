@@ -93,7 +93,7 @@ function arrange(bottom) {
   const end = Math.round(Math.max(+divider.min, Math.min(+divider.max, bottom)))
   geometry.end = end
   divider.value = end
-  divider.style.top = (end + bar / 2) + 'px'
+  divider.style.top = end + 'px'
   const usable = end - 4 * gap
   for (const key of keys) {
     const i = key.row
@@ -122,6 +122,8 @@ function setupSplit(layout) {
   const id = layout.w > height ? 'split-wide' : 'split-tall'
   geometry = {height,gap,bar,rows,id}
   keys.forEach(k => { k.row = starts.indexOf(k.bounds[1]) })
+  // 中间 60px 宽的区域整高可拖动，横条本身只绘制 3px。
+  divider.style.setProperty('--bar', bar + 'px')
   divider.min = Math.min(150+4*gap,Math.floor((height-bar)*.67))
   divider.max = height-bar-Math.min(60,Math.ceil(height*.2))
   let saved
@@ -133,7 +135,7 @@ divider.onpointerdown = e => {
   e.preventDefault()
   e.stopPropagation()
   if (!ready || splitDrag || contacts.size || e.button !== 0) return
-  // 只接受横条内的起点，避免移动浏览器扩大命中范围后误触留白。
+  // 限制起点，避免移动浏览器把两侧留白也算进触摸区。
   const rect = divider.getBoundingClientRect()
   if (e.clientX < rect.left || e.clientX >= rect.right || e.clientY < rect.top || e.clientY >= rect.bottom) return
   divider.setPointerCapture(e.pointerId)
