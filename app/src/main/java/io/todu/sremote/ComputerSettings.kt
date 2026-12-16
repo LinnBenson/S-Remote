@@ -344,6 +344,8 @@ internal fun KeyboardPreferences(
         ToggleRow("连接时保持屏幕常亮", keyboardSettings.keepAwake, "monitor") {
             updateKeyboard(keyboardSettings.copy(keepAwake = it))
         }
+        DividerLine()
+        VirtualKeySetting()
     }
     GroupName("应用")
     Group { Setting("关于 S Remote", BuildConfig.VERSION_NAME, "info") { about() } }

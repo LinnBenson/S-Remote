@@ -20,21 +20,30 @@ internal fun RemoteKeys.typeAscii(text: String, capsLocked: Boolean = false): Bo
         val shift = when (c) {
             in 'A'..'Z' -> !capsLocked
             in 'a'..'z' -> capsLocked
-            else -> c in shifted
+            else -> needsSymbolShift(c)
         }
-        val code = when (c) {
-            in 'a'..'z', in 'A'..'Z' -> c.uppercaseChar().code
-            '\r', '\n' -> 0x0D
-            '\t', ' ' -> c.code
-            else -> {
-                val position = (if (shift) shifted else plain).indexOf(c)
-                if (position < 10) 0x30 + position else punctuation[position - 10]
-            }
-        }
+        val code = asciiKey(c)
         if (shift && !event(LEFT_SHIFT, true, true)) return false
         val sent = event(code, true, true) && event(code, false, true)
-        if (shift && !event(LEFT_SHIFT, false, true)) return false
-        if (!sent) return false
+        val released = !shift || event(LEFT_SHIFT, false, true)
+        if (!sent || !released) {
+            // 抬键失败时仍需清理 Shift，避免后续输入持续带着修饰键。
+            releaseAll(notifyRemote = true)
+            return false
+        }
     }
     return true
+}
+
+internal fun needsSymbolShift(c: Char) = c in shifted
+
+/** 调用方先用 canTypeAsKeys 校验。字母大小写不隐式改变快捷键。 */
+internal fun asciiKey(c: Char): Int = when (c) {
+    in 'a'..'z', in 'A'..'Z' -> c.uppercaseChar().code
+    '\r', '\n' -> 0x0D
+    '\t', ' ' -> c.code
+    else -> {
+        val position = (if (needsSymbolShift(c)) shifted else plain).indexOf(c)
+        if (position < 10) 0x30 + position else punctuation[position - 10]
+    }
 }

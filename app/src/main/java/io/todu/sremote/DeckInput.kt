@@ -217,8 +217,14 @@ internal class DeckInput(
         points.forEach { p ->
             val f = active[p.id] ?: return@forEach
             f.last = p
-            val movementSlop =
-                if (armed?.pointerAnchor == true && cycle.size == 1) slop * .5f else slop
+            if (f.moved) return@forEach
+            // 键帽单指点按允许指腹滚动和抬手漂移，触控板及多指手势保留原灵敏度。
+            val movementSlop = when {
+                cycle.size != 1 -> slop
+                armed?.pointerAnchor == true -> slop * .5f
+                f.key != null && f.key.action != DeckAction.PAD && f.key.action != DeckAction.GAP -> slop * 2f
+                else -> slop
+            }
             if (hypot(p.x - f.start.x, p.y - f.start.y) > movementSlop) f.moved = true
         }
         val first = active.values.firstOrNull() ?: return

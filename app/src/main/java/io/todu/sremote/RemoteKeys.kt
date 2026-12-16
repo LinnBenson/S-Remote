@@ -44,6 +44,23 @@ internal class RemoteKeys(private val send: (Int, Boolean) -> Boolean) {
         return true
     }
 
+    /** 整组按键一次发送。中途失败也需按相反顺序释放已按下的键。 */
+    fun chord(modifiers: List<Int>, code: Int): Boolean {
+        if (!idle) return false
+        val sequence = modifiers + code
+        var pressed = 0
+        for (key in sequence) {
+            if (!event(key, true, true)) break
+            pressed++
+        }
+        var ok = pressed == sequence.size
+        for (index in pressed - 1 downTo 0) {
+            if (!event(sequence[index], false, true)) ok = false
+        }
+        if (!ok) releaseAll(notifyRemote = true)
+        return ok
+    }
+
     fun flushPendingReleases(): Boolean {
         val it = pendingReleases.iterator()
         while (it.hasNext()) {

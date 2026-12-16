@@ -18,6 +18,9 @@ import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlin.math.abs
 
 internal fun pointerScale(w: Int, h: Int, density: Float): Float =
@@ -30,6 +33,13 @@ class DesktopView(context: Context) : View(context) {
     var deckVisible = false
     var zoom = 1f
     var imeEnabled = false
+        set(value) {
+            if (!value) {
+                connectionId++
+                virtualKeys?.clear()
+            }
+            field = value
+        }
     var showEntireAtBase = false
     private val fitting
         get() = showEntireAtBase && zoom <= 1.001f
@@ -37,6 +47,22 @@ class DesktopView(context: Context) : View(context) {
     private var ignoreOutside = false
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val ui = Handler(Looper.getMainLooper())
+    internal var pendingKeys by mutableStateOf("")
+        private set
+    // 延迟发送的 Tab、Esc 也必须属于创建它们的输入连接。
+    private var imeEpoch = -1L
+    private var connectionId = 0L
+    private val virtualKeys = virtualKeyBindings(context).takeIf { it.isNotEmpty() }?.let { bindings ->
+        VirtualKeys(
+            bindings,
+            display = { pendingKeys = it },
+            literal = { session?.text(it) },
+            send = { modifiers, key -> session?.shortcut(modifiers, key, imeEpoch) },
+            schedule = { ui.postDelayed(it, 300) },
+            cancel = { ui.removeCallbacks(it) },
+        )
+    }
+
     private var panX = 0f
     private var panY = 0f
     private var lastCursor: Pair<Float, Float>? = null
@@ -449,6 +475,18 @@ class DesktopView(context: Context) : View(context) {
         return super.onGenericMotionEvent(event)
     }
 
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (!gainFocus) {
+            connectionId++
+            virtualKeys?.clear()
+        }
+    }
+
+    private fun imeTap(code: Int) {
+        if (virtualKeys?.press(code) != true) session?.tapKey(code)
+    }
+
     override fun onCheckIsTextEditor() = imeEnabled
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -456,24 +494,41 @@ class DesktopView(context: Context) : View(context) {
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         outAttrs.imeOptions =
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        // 输入法在焦点切换后仍可能回调旧连接，不能将旧组合键带到新会话。
+        val target = session ?: return null
+        val epoch = target.inputEpoch.value
+        if (imeEpoch != epoch) virtualKeys?.clear()
+        imeEpoch = epoch
+        val generation = ++connectionId
         return object : BaseInputConnection(this, false) {
+            private fun current() = generation == connectionId && imeEnabled && isFocused &&
+                session === target && target.inputEpoch.value == epoch
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                text?.let { session?.text(it.toString()) }
+                if (!current()) return false
+                val value = text?.toString() ?: return true
+                if (virtualKeys?.text(value) != true) session?.text(value)
                 return true
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                repeat(beforeLength.coerceIn(0, 256)) { session?.tapKey(0x08) }
-                repeat(afterLength.coerceIn(0, 256)) { session?.tapKey(0x2E) }
+                if (!current()) return false
+                repeat(beforeLength.coerceIn(0, 256)) { imeTap(0x08) }
+                repeat(afterLength.coerceIn(0, 256)) { imeTap(0x2E) }
                 return true
             }
 
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int) =
+                deleteSurroundingText(beforeLength, afterLength)
+
             override fun performEditorAction(editorAction: Int): Boolean {
-                session?.tapKey(0x0D)
+                if (!current()) return false
+                imeTap(0x0D)
                 return true
             }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (!current()) return false
                 return imeEvent(event) || super.sendKeyEvent(event)
             }
         }
@@ -486,13 +541,16 @@ class DesktopView(context: Context) : View(context) {
             !event.isAltPressed && !event.isMetaPressed
         ) {
             val character = if (plus) '+'.code else event.unicodeChar
+            if (virtualKeys != null && character >= 32 && character != 127 &&
+                Character.isValidCodePoint(character) && virtualKeys.text(String(Character.toChars(character)))
+            ) return true
             if (session?.tryImeCharacter(character) == true) return true
         }
         // 已按文本发送的键没有按下记录，RemoteKeys 会忽略对应的抬起事件。
-        return physical(event)
+        return physical(event, fromIme = true)
     }
 
-    private fun physical(event: KeyEvent): Boolean {
+    private fun physical(event: KeyEvent, fromIme: Boolean = false): Boolean {
         val k = event.keyCode
         val vk =
             when (k) {
@@ -533,6 +591,9 @@ class DesktopView(context: Context) : View(context) {
                 else -> return false
             }
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
+        if (fromIme && event.action == KeyEvent.ACTION_DOWN && !KeyEvent.isModifierKey(k) &&
+            virtualKeys?.press(vk) == true
+        ) return true
         session?.key(vk, event.action == KeyEvent.ACTION_DOWN)
         return true
     }
@@ -547,6 +608,7 @@ class DesktopView(context: Context) : View(context) {
         keyboardEvent(event) || super.onKeyUp(keyCode, event)
 
     internal fun resetInput() {
+        virtualKeys?.clear()
         mouseGestures?.cancel()
         ui.removeCallbacks(touchRightClick)
         if (held || (externalButtons and MotionEvent.BUTTON_PRIMARY) != 0)

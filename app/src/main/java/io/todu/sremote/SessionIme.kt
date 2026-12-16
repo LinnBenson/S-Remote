@@ -5,24 +5,49 @@ import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.delay
 
-internal data class SessionImeState(val insets: WindowInsets, val visible: Boolean)
+internal data class SessionImeState(
+    val insets: WindowInsets,
+    val visible: Boolean,
+    val pinned: Boolean = false,
+)
 
-/** 编辑框使用独立窗口，桌面保留打开前的键盘占位，直到输入法切换动画结束。 */
+/** 悬浮输入法也会带出导航栏。只过滤这段占位，停靠键盘仍使用完整高度。 */
+private class DesktopImeInsets(
+    private val ime: WindowInsets,
+    private val navigation: WindowInsets,
+) : WindowInsets by ime {
+    override fun getBottom(density: Density): Int = with(density) {
+        // 全屏切换时导航栏可能暂时上报 0，部分输入法还会保留底部工具条。
+        val bar = maxOf(64.dp.roundToPx(), navigation.getBottom(this) + 8.dp.roundToPx())
+        val height = ime.getBottom(this)
+        if (height <= bar) 0 else height
+    }
+}
+
+/** 编辑条跟随实时键盘高度，桌面保留打开前的键盘占位，直到输入法切换动画结束。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun rememberSessionIme(voice: VoiceInput, editing: Boolean): SessionImeState {
     val density = LocalDensity.current
-    val live = WindowInsets.ime
+    val ime = WindowInsets.ime
+    val bars = WindowInsets.navigationBars
+    val stableBars = WindowInsets.navigationBarsIgnoringVisibility
+    val live = remember(ime, bars, stableBars) {
+        DesktopImeInsets(ime.only(WindowInsetsSides.Bottom), bars.union(stableBars))
+    }
     val visible = WindowInsets.isImeVisible
+    val currentVisible by rememberUpdatedState(visible)
     var saved by remember(voice) { mutableStateOf<SessionImeState?>(null) }
     val pinned = if (editing) remember(voice) {
-        saved ?: SessionImeState(WindowInsets(bottom = live.getBottom(density)), visible)
+        saved ?: SessionImeState(WindowInsets(bottom = live.getBottom(density)), visible, pinned = true)
     } else saved
     LaunchedEffect(voice, editing) {
         if (editing) {
@@ -31,7 +56,10 @@ internal fun rememberSessionIme(voice: VoiceInput, editing: Boolean): SessionIme
             // 输入法切换、旋转等情况可能改变最终高度，避免一直锁住视口。
             withTimeoutOrNull(900) {
                 withFrameNanos { }
-                snapshotFlow { live.getBottom(density) }.first { it == pinned.insets.getBottom(density) }
+                // 悬浮键盘和隐藏状态的占位都是零，还需等待可见状态恢复。
+                snapshotFlow {
+                    currentVisible == pinned.visible && live.getBottom(density) == pinned.insets.getBottom(density)
+                }.first { it }
             }
             saved = null
         }
@@ -61,7 +89,7 @@ internal fun SessionIme(
         view.imeEnabled = true
         view.requestFocus()
         val show = Runnable {
-            if (view.isAttachedToWindow && view.imeEnabled && session.state.value == LinkState.CONNECTED) {
+            if (view.isAttachedToWindow && view.isFocused && view.imeEnabled && session.state.value == LinkState.CONNECTED) {
                 imm.restartInput(view)
                 controller.show(WindowInsetsCompat.Type.ime())
             }

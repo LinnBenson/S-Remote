@@ -93,18 +93,11 @@ internal fun SessionScreen(
     var typing by remember(session, inputEpoch, state) { mutableStateOf(false) }
     val ime = rememberSessionIme(voice, typing || voice.editing)
     val imeVisible = ime.visible
-    if (typing) {
-        SessionTextEditor(keyboardSettings.theme, "输入文字", "", { typing = false }) {
-            session.inputMessage(it, inputEpoch)
-        }
-    } else if (voice.editing) {
-        SessionTextEditor(keyboardSettings.theme, "编辑文字", voice.transcript, { voice.editing = false }) {
-            voice.transcript = it
-            null
-        }
+    val systemSelected = keyboardMode == KeyboardMode.SYSTEM
+    val systemIme = systemSelected || imeVisible
+    key(inputEpoch) {
+        SessionIme(session, desktop, layout, keyboardMode, state, visible, imeVisible, setKeyboardMode)
     }
-    val systemIme = keyboardMode == KeyboardMode.SYSTEM || imeVisible
-    SessionIme(session, desktop, layout, keyboardMode, state, visible, imeVisible, setKeyboardMode)
 
     fun selectKeyboard(mode: KeyboardMode) {
         open = false
@@ -112,9 +105,9 @@ internal fun SessionScreen(
         setKeyboardMode(mode)
     }
 
-    fun toggleSystemKeyboard() {
-        selectKeyboard(if (systemIme) KeyboardMode.HIDDEN else KeyboardMode.SYSTEM)
-    }
+    // 显式捕获目标模式。局部函数引用可能判等，导致悬浮按钮一直执行第一次的操作。
+    val targetMode = if (systemSelected) KeyboardMode.HIDDEN else KeyboardMode.SYSTEM
+    val toggleSystemKeyboard: () -> Unit = { selectKeyboard(targetMode) }
 
     BackHandler {
         if (open) open = false
@@ -125,7 +118,6 @@ internal fun SessionScreen(
         Modifier.fillMaxSize()
             .background(dark)
             .windowInsetsPadding(ime.insets)
-            .consumeWindowInsets(WindowInsets.ime)
             .onGloballyPositioned { originY = it.positionInWindow().y }
     ) {
         val h = maxHeight
@@ -143,11 +135,13 @@ internal fun SessionScreen(
         val totalPx = with(density) { h.roundToPx() }
         val dividerPx = with(density) { divider.roundToPx() }
         val viewH = totalPx - dividerPx - with(density) { panelHeight.roundToPx() }
-        // 切屏时系统键盘可能始终展开，普通自动模式按未被输入法遮挡时的窗口计算。
-        val resizeH = if (separateScreens && !fitting && systemIme && foldHeight == null)
-            viewH + ime.insets.getBottom(density) else viewH
+        // 输入焦点和桌面占位分开判断。悬浮键盘仍可输入，但不改变远端尺寸。
+        val keyboardHeight = ime.insets.getBottom(density)
+        val dockedIme = keyboardHeight > 0
+        val resizeH = if (separateScreens && !fitting && dockedIme && foldHeight == null)
+            viewH + keyboardHeight else viewH
         SideEffect {
-            if ((separateScreens || fitting || !imeVisible) && viewW > 0 && resizeH > 0)
+            if ((separateScreens || fitting || !dockedIme) && viewW > 0 && resizeH > 0)
                 stableViewport = viewW to resizeH
         }
         val source = if (state == LinkState.CONNECTED) resolution else null
@@ -158,13 +152,13 @@ internal fun SessionScreen(
             }
         }
         LaunchedEffect(
-            layout, viewW, resizeH, visible, state, resizingDivider, systemIme, autoResize, resolving, vncResizable, resizeEnabled
+            layout, viewW, resizeH, visible, state, resizingDivider, dockedIme, autoResize, resolving, vncResizable, resizeEnabled
         ) {
             if (
                 visible && state == LinkState.CONNECTED &&
                     !resizingDivider &&
-                    (if (vnc) vncResizable && resizeEnabled && !systemIme
-                     else separateScreens || autoResize && (fitting || !systemIme)) &&
+                    (if (vnc) vncResizable && resizeEnabled && !dockedIme
+                     else separateScreens || autoResize && (fitting || !dockedIme)) &&
                     !resolving &&
                     viewW > 0 &&
                     resizeH > 0
@@ -177,7 +171,9 @@ internal fun SessionScreen(
                 }
             }
         }
-        Column(Modifier.fillMaxSize()) {
+        // 编辑时隔离临时键盘；其余时间让本地控件继续避让真实导航栏。
+        val content = if (ime.pinned) Modifier.consumeWindowInsets(WindowInsets.ime) else Modifier
+        Column(Modifier.fillMaxSize().then(content)) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(
                     factory = {
@@ -210,8 +206,9 @@ internal fun SessionScreen(
                     WindowInsets.safeDrawing
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(controlInsets)) {
-                    SessionMenu(open, showDeck, toggleMenu,
-                        voice, startVoice, keyboardSettings, onType = { typing = true }) {
+                    if (systemIme && !open) VirtualKeyBadge(desktop)
+                    SessionMenu(open, showDeck, toggleMenu, systemSelected, toggleSystemKeyboard,
+                        voice, startVoice, keyboardSettings, onType = { typing = state == LinkState.CONNECTED }) {
                         // 即使两块屏的已保存尺寸相同，也不能沿用另一块屏未提交的输入。
                         if (vnc && !vncResizable) {
                             source?.let { (w, h) ->
@@ -249,7 +246,7 @@ internal fun SessionScreen(
                         ) {
                             selectKeyboard(if (showDeck) KeyboardMode.HIDDEN else KeyboardMode.DECK)
                         }
-                        MenuItem(if (systemIme) "收起系统键盘" else "弹出系统键盘", "keyboard", ::toggleSystemKeyboard)
+                        MenuItem(if (systemSelected) "收起系统键盘" else "弹出系统键盘", "keyboard", toggleSystemKeyboard)
                         if (state == LinkState.CONNECTED) key(layout) {
                             LocalZoomSlider(zoom, preview = { desktop?.resetZoom(it) }) {
                                 zoom = it
@@ -306,6 +303,24 @@ internal fun SessionScreen(
                         voice,
                         startVoice,
                     )
+                }
+            }
+        }
+        if (typing || voice.editing) {
+            SessionTextEditor(
+                theme = keyboardSettings.theme,
+                initial = if (typing) "" else voice.transcript,
+                desktop = desktop,
+                keepKeyboard = imeVisible && keyboardMode == KeyboardMode.SYSTEM,
+                dismiss = {
+                    typing = false
+                    voice.editing = false
+                },
+            ) { text ->
+                if (typing) session.inputMessage(text, inputEpoch, fromEditor = true)
+                else {
+                    voice.transcript = text
+                    null
                 }
             }
         }

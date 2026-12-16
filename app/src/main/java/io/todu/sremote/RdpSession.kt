@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+private val messageBreaks = Regex("[\r\n\t]+")
+
 internal fun rdpPointerButtonFlags(right: Boolean, down: Boolean): Int =
     (if (right) 0x2000 else 0x1000) or (if (down) 0x8000 else 0)
 
@@ -829,6 +831,11 @@ class RdpSession(app: Application) :
 
     private fun active() = (instance != 0L || vnc != null) && !intentional && _state.value == LinkState.CONNECTED
 
+    internal fun shortcut(modifiers: List<Int>, code: Int, epoch: Long) {
+        if (!active() || !clipboardForeground || epoch != _inputEpoch.value) return
+        if (!keys.chord(modifiers, code)) notifyInput(keyboardSendError)
+    }
+
     fun tapKey(code: Int) {
         deckKey(code, true)
         deckKey(code, false)
@@ -892,13 +899,17 @@ class RdpSession(app: Application) :
 
     internal fun voiceNotice(message: String) = notifyInput(message)
 
-    internal suspend fun inputMessage(value: String, epoch: Long): String? {
+    internal suspend fun inputMessage(value: String, epoch: Long, fromEditor: Boolean = false): String? {
         if (!active() || !clipboardForeground || epoch != _inputEpoch.value) return "连接已变化，请重新输入"
         if (!keys.idle) return "请先松开其他按键"
         // 避免文字中的换行在终端或聊天窗口被当成回车。
-        val line = value.replace(Regex("[\r\n\t]+"), " ")
+        val line = value.replace(messageBreaks, " ")
         if (line.length > 4096) return "文字过长，请分段输入"
         if (vnc == null && !LibFreeRDP.isUnicodeInputSupported(instance)) {
+            // 手动输入英文和符号时沿用直接键入路径，不依赖语音输入协商的剪贴板通道。
+            if (fromEditor && canTypeAsKeys(line)) {
+                return if (keys.typeAscii(line, _capsLocked.value)) null else "输入中断，请核对电脑上的文字"
+            }
             val id = instance
             val revision = inputRevision
             return pasteVoice(line, keys, { LibFreeRDP.sendClipboardData(id, it) }, {

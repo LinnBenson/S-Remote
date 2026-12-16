@@ -82,7 +82,7 @@ internal fun FloatingVoiceKey(
                     haptics.effect?.let { view.performHapticFeedback(it) }
                 }
             }
-        }.padding(start = 8.dp),
+        }.padding(start = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         SIcon("mic", "语音输入", Color.White, 16)

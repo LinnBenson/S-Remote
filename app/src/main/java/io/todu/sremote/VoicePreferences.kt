@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 
 internal class VoiceOptions(context: Context) {
@@ -87,22 +87,21 @@ internal fun VoicePreferences() {
                 }
             }
         }
-        AlertDialog(
-            onDismissRequest = { if (!busy) edit = false },
-            title = { Text("xAI API Key") },
-            text = {
-                androidx.compose.foundation.layout.Column {
-                    OutlinedTextField(value, { value = it }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(), isError = failed)
-                    if (failed) Text("密钥保存失败")
-                    Text("录音将按所选方式发送至 xAI 转写，可能产生费用。")
-                    if (configured) TextButton({ save("") }, enabled = !busy) { Text("移除密钥") }
+        SettingsDialog(
+            title = "xAI API Key", icon = "lock", confirm = "保存并启用",
+            enabled = value.isNotBlank(), busy = busy,
+            dismiss = { edit = false }, save = { save(value.trim()) },
+        ) {
+            SettingsInput(value, { value = it; failed = false }, error = failed, enabled = !busy)
+            if (failed) Text("密钥保存失败", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            Text("录音会发送至 xAI 转写，可能产生费用。", color = muted,
+                fontSize = 13.sp, lineHeight = 20.sp)
+            if (configured) {
+                TextButton(onClick = { save("") }, enabled = !busy,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                    Text("移除密钥")
                 }
-            },
-            confirmButton = {
-                TextButton({ save(value.trim()) }, enabled = !busy && value.isNotBlank()) { Text("保存并启用") }
-            },
-            dismissButton = { TextButton({ edit = false }, enabled = !busy) { Text("取消") } },
-        )
+            }
+        }
     }
 }

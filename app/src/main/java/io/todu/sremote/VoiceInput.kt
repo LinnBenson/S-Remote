@@ -38,6 +38,7 @@ internal class VoiceInput(
     private val vnc: () -> Boolean,
     private val send: suspend (String) -> String?,
 ) {
+    val enabled = options.enabled
     var stage by mutableStateOf(VoiceStage.IDLE)
     var transcript by mutableStateOf("")
     var message by mutableStateOf("")
@@ -191,7 +192,7 @@ internal fun rememberVoiceInput(session: RdpSession, epoch: Long, connected: Boo
     return voice to {
         when {
             !connected || session.inputEpoch.value != epoch -> voice.cancel()
-            !options.enabled -> voice.error("请在设置中启用语音输入并填写 xAI API Key")
+            !voice.enabled -> voice.error("请在设置中启用语音输入并填写 xAI API Key")
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                 permission.launch(Manifest.permission.RECORD_AUDIO)
             else -> voice.start()

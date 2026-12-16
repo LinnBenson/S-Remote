@@ -23,6 +23,8 @@ internal fun BoxWithConstraintsScope.SessionMenu(
     open: Boolean,
     showDeck: Boolean,
     toggle: () -> Unit,
+    systemIme: Boolean,
+    toggleSystemKeyboard: () -> Unit,
     voice: VoiceInput,
     startVoice: () -> Unit,
     settings: KeyboardSettings,
@@ -33,12 +35,15 @@ internal fun BoxWithConstraintsScope.SessionMenu(
     var floatAnchor by remember { mutableStateOf(Offset(1f, 1f)) }
     val edge = 4.dp
     val buttonHit = 44.dp
-    val roomX = (maxWidth - buttonHit * 3 - edge * 2).coerceAtLeast(0.dp)
+    // 菜单始终在最右侧，拖动范围和按钮占位按实际显示数量计算。
+    val count = if (voice.enabled) 4 else 3
+    val barWidth = buttonHit * count
+    val inset = 2.dp * (count - 1)
+    val roomX = (maxWidth - barWidth - edge * 2).coerceAtLeast(0.dp)
     val roomY = (maxHeight - buttonHit - edge * 2).coerceAtLeast(0.dp)
-    val floatX = edge + buttonHit * 2 + roomX * floatAnchor.x
+    val floatX = edge + barWidth - buttonHit + roomX * floatAnchor.x
     val floatY = edge + roomY * floatAnchor.y
     if (!showDeck) {
-        // 三个按钮共用拖动锚点，菜单展开时让出左侧空间。
         val dragControls: (Offset) -> Unit = { drag ->
             floatAnchor = Offset(
                 shiftAnchor(floatAnchor.x, drag.x, with(density) { roomX.toPx() }),
@@ -47,38 +52,44 @@ internal fun BoxWithConstraintsScope.SessionMenu(
         }
         // 保留按下的节点，避免浮窗刚出现就取消长按手势。
         val listening = voice.stage != VoiceStage.IDLE
-        val start = if (open) floatX else floatX - buttonHit * 2
+        val start = if (open) floatX else floatX - (barWidth - buttonHit)
         Box(
-            Modifier.offset(start, floatY).size(if (open) buttonHit else buttonHit * 3, buttonHit)
+            Modifier.offset(start, floatY).size(if (open) buttonHit else barWidth, buttonHit)
                 .graphicsLayer { alpha = if (listening) 0f else 1f },
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                Modifier.size(if (open) 32.dp else 120.dp, 32.dp)
+                Modifier.size(if (open) 32.dp else 40.dp * count, 32.dp)
                     .background(dark.copy(alpha = .72f), RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!open) for (offset in listOf(-20, 20)) {
+                if (!open) for (index in 1 until count) {
+                    val offset = 40 * index - 20 * count
                     Spacer(Modifier.offset(x = offset.dp).size(1.dp, 16.dp).background(Color.White.copy(alpha = .32f)))
                 }
             }
-            if (!open) {
-                FloatingVoiceKey(
-                    Modifier.align(Alignment.CenterStart).size(buttonHit),
-                    voice, settings.haptics, startVoice,
-                )
+            Row {
+                if (!open) {
+                    FloatingControl(
+                        R.drawable.sr_keyboard, if (systemIme) "收起系统键盘" else "弹出系统键盘",
+                        Modifier.size(buttonHit), toggleSystemKeyboard,
+                        iconOffset = inset, active = systemIme, onDrag = dragControls,
+                    )
+                    if (voice.enabled) FloatingVoiceKey(
+                        Modifier.size(buttonHit), voice, settings.haptics, startVoice,
+                    )
+                    FloatingControl(
+                        R.drawable.sr_type, "输入文字", Modifier.size(buttonHit), onType,
+                        iconOffset = if (voice.enabled) (-2).dp else 0.dp, onDrag = dragControls,
+                    )
+                }
                 FloatingControl(
-                    R.drawable.sr_type, "输入文字", Modifier.size(buttonHit),
-                    onType, onDrag = dragControls,
+                    if (open) R.drawable.sr_x else R.drawable.sr_sliders,
+                    if (open) "关闭悬浮菜单" else "打开悬浮菜单",
+                    Modifier.size(buttonHit), toggle, onDrag = dragControls,
+                    iconOffset = if (open) 0.dp else -inset,
                 )
             }
-            FloatingControl(
-                if (open) R.drawable.sr_x else R.drawable.sr_sliders,
-                if (open) "关闭悬浮菜单" else "打开悬浮菜单",
-                Modifier.align(Alignment.CenterEnd).size(buttonHit),
-                toggle, onDrag = dragControls,
-                iconOffset = if (open) 0.dp else (-4).dp,
-            )
         }
         if (listening) {
             // 保持原按钮接收长按的抬手事件。浮条不占桌面布局，也不压暗整个远端画面。
