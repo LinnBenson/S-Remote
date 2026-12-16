@@ -93,7 +93,7 @@ function arrange(bottom) {
   const end = Math.round(Math.max(+divider.min, Math.min(+divider.max, bottom)))
   geometry.end = end
   divider.value = end
-  divider.style.top = end + 'px'
+  divider.style.top = (end + bar / 2) + 'px'
   const usable = end - 4 * gap
   for (const key of keys) {
     const i = key.row
@@ -118,11 +118,10 @@ function setupSplit(layout) {
   for (const h of heights) rows.push(rows[rows.length-1] + h / total)
   const height = layout.h
   const gap = starts[1] - heights[0]
-  const bar = Math.min(22,Math.max(10,Math.round(height*.065)))
+  const bar = Math.min(12,Math.max(7,Math.round(height*.04)))
   const id = layout.w > height ? 'split-wide' : 'split-tall'
   geometry = {height,gap,bar,rows,id}
   keys.forEach(k => { k.row = starts.indexOf(k.bounds[1]) })
-  divider.style.height = bar + 'px'
   divider.min = Math.min(150+4*gap,Math.floor((height-bar)*.67))
   divider.max = height-bar-Math.min(60,Math.ceil(height*.2))
   let saved
@@ -133,7 +132,10 @@ function setupSplit(layout) {
 divider.onpointerdown = e => {
   e.preventDefault()
   e.stopPropagation()
-  if (!ready || splitDrag || contacts.size) return
+  if (!ready || splitDrag || contacts.size || e.button !== 0) return
+  // 只接受横条内的起点，避免移动浏览器扩大命中范围后误触留白。
+  const rect = divider.getBoundingClientRect()
+  if (e.clientX < rect.left || e.clientX >= rect.right || e.clientY < rect.top || e.clientY >= rect.bottom) return
   divider.setPointerCapture(e.pointerId)
   splitDrag = {id:e.pointerId, y:e.clientY, start:geometry.end}
 }
@@ -384,10 +386,10 @@ let holding
 deck.onpointerdown = e => {
   if (!ready || splitDrag || contacts.size >= 10) return
   e.preventDefault()
-  flush()
   const p = point(e)
   const key = keys.find(({bounds:[l,t,r,b]}) => p.x>=l && p.x<r && p.y>=t && p.y<b)
   if (!key) return
+  flush()
   const first = contacts.values().next().value
   if (first && (first.row === 5) !== (key.row === 5)) return
   if (key.dataset.icon === 'deck_mic') {
@@ -427,7 +429,7 @@ deck.onpointerup = e => {
   if (!contacts.size) clearInterval(holding)
   points(3,[p])
 }
-deck.onpointercancel = reset
+deck.onpointercancel = e => { if (contacts.has(e.pointerId)) reset() }
 deck.onlostpointercapture = e => { if (contacts.has(e.pointerId)) reset() }
 
 window.addEventListener('blur',reset)
