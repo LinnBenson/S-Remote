@@ -99,28 +99,119 @@ divider.id = 'divider'
 divider.setAttribute('aria-label','按键区域高度')
 let splitDrag = null
 let geometry
+const partition = el('partition')
+const cover = document.createElement('button')
+cover.id = 'cover'
+const tray = document.createElement('div')
+tray.id = 'tray'
+let drawerDrag = null
+let slide = null
+let divided = false
+let padFront = false
+try {
+  divided = localStorage.getItem('partition') === 'on'
+  padFront = localStorage.getItem('partition-panel') === 'pad'
+} catch {}
+
+// 前后切换只改层级，键帽位置和触控板的坐标系保持不变。
+function showPanel() {
+  deck.dataset.front = divided ? (padFront ? 'pad' : 'keyboard') : ''
+  cover.hidden = !divided
+  cover.setAttribute('aria-label', padFront ? '切换到键盘' : '切换到触控板')
+  divider.hidden = divided
+  partition.setAttribute('aria-pressed', String(divided))
+}
+showPanel()
+partition.onclick = () => {
+  if (contacts.size || splitDrag || drawerDrag || slide) return
+  divided = !divided
+  showPanel()
+  if (geometry) arrange(geometry.normalEnd)
+  try { localStorage.setItem('partition', divided ? 'on' : 'off') } catch {}
+}
+// 仅移动触控板容器，键盘始终留在原位。动画结束后由 CSS 接管位置。
+function settleDrawer(nextPad, from) {
+  const to = nextPad ? 0 : geometry.travel
+  padFront = nextPad
+  showPanel()
+  tray.style.transform = ''
+  cover.style.transform = ''
+  cover.classList.remove('dragging')
+  try { localStorage.setItem('partition-panel', deck.dataset.front) } catch {}
+  if (from === to || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const options = {duration:200, easing:'cubic-bezier(.2,.75,.25,1)'}
+  const offset = y => ({transform:'translateY(' + y + 'px)'})
+  slide = tray.animate([offset(from),offset(to)],options)
+  cover.animate([{...offset(from-to),backgroundColor:'transparent'},offset(0)],options)
+  slide.onfinish = () => { slide = null }
+}
+
+function cancelDrawer() {
+  drawerDrag = slide = null
+  cover.classList.remove('dragging')
+  for (const view of [tray,cover]) {
+    view.getAnimations().forEach(animation => animation.cancel())
+    view.style.transform = ''
+  }
+}
+
+cover.onpointerdown = e => {
+  if (!ready || contacts.size || slide || drawerDrag || e.button !== 0) return
+  cover.setPointerCapture(e.pointerId)
+  drawerDrag = {id:e.pointerId, y:e.clientY, start:padFront ? 0 : geometry.travel}
+}
+cover.onpointermove = e => {
+  if (drawerDrag?.id !== e.pointerId) return
+  const {start,y} = drawerDrag
+  const pos = Math.max(0,Math.min(geometry.travel,start + e.clientY - y))
+  cover.classList.toggle('dragging', Math.abs(pos-start) > 5)
+  tray.style.transform = 'translateY(' + pos + 'px)'
+  cover.style.transform = 'translateY(' + (pos-start) + 'px)'
+}
+cover.onpointerup = e => {
+  if (drawerDrag?.id !== e.pointerId) return
+  const {start,y} = drawerDrag
+  drawerDrag = null
+  const dy = e.clientY - y
+  const pos = Math.max(0,Math.min(geometry.travel,start + dy))
+  const tap = Math.abs(dy) < 6
+  const switchPanel = tap || Math.abs(pos-start) >= Math.min(36,geometry.travel*.3)
+  settleDrawer(switchPanel ? !padFront : padFront,pos)
+}
+cover.onpointercancel = cover.onlostpointercapture = e => {
+  if (drawerDrag?.id === e.pointerId) cancelDrawer()
+}
+cover.onclick = e => {
+  if (!e.detail && ready && !contacts.size && !slide && !drawerDrag)
+    settleDrawer(!padFront,padFront ? 0 : geometry.travel)
+}
 
 // 只移动键帽边界，触控板的指针速度不随面板比例改变。
 function arrange(bottom) {
   const {height, gap, bar, rows} = geometry
-  const end = Math.round(Math.max(+divider.min, Math.min(+divider.max, bottom)))
-  geometry.end = end
+  geometry.normalEnd = Math.round(Math.max(+divider.min, Math.min(+divider.max, bottom)))
+  const end = divided ? Math.round(height * .85) : geometry.normalEnd
+  const padTop = divided ? height - end : end + bar
+  geometry.travel = divided ? end - padTop : 0
+  tray.style.height = (height - padTop) + 'px'
+  deck.style.setProperty('--travel', geometry.travel + 'px')
+  deck.style.setProperty('--strip', padTop + 'px')
   divider.value = end
   divider.style.top = end + 'px'
   const usable = end - 4 * gap
   for (const key of keys) {
     const i = key.row
-    const y = i === 5 ? end + bar : Math.round(rows[i] * usable) + i * gap
+    const y = i === 5 ? padTop : Math.round(rows[i] * usable) + i * gap
     const b = i === 5 ? height : Math.round(rows[i+1] * usable) + i * gap
     key.bounds[1] = y
     key.bounds[3] = b
-    key.style.top = y + 'px'
+    key.style.top = (i === 5 ? 0 : y) + 'px'
     key.style.height = (b-y) + 'px'
     key.style.fontSize = Math.min(key.maxFont,(b-y)*key.scale) + 'px'
   }
 }
 function rememberSplit() {
-  const ratio = geometry.end / geometry.height
+  const ratio = geometry.normalEnd / geometry.height
   try { localStorage.setItem(geometry.id, String(ratio)) } catch {}
 }
 function setupSplit(layout) {
@@ -134,7 +225,9 @@ function setupSplit(layout) {
   const bar = Math.min(12,Math.max(7,Math.round(height*.04)))
   const id = layout.w > height ? 'split-wide' : 'split-tall'
   geometry = {height,gap,bar,rows,id}
-  keys.forEach(k => { k.row = starts.indexOf(k.bounds[1]) })
+  keys.forEach(k => {
+    k.row = starts.indexOf(k.bounds[1])
+  })
   // 中间 60px 宽的区域整高可拖动，横条本身只绘制 3px。
   divider.style.setProperty('--bar', bar + 'px')
   divider.min = Math.min(150+4*gap,Math.floor((height-bar)*.67))
@@ -152,7 +245,7 @@ divider.onpointerdown = e => {
   const rect = divider.getBoundingClientRect()
   if (e.clientX < rect.left || e.clientX >= rect.right || e.clientY < rect.top || e.clientY >= rect.bottom) return
   divider.setPointerCapture(e.pointerId)
-  splitDrag = {id:e.pointerId, y:e.clientY, start:geometry.end}
+  splitDrag = {id:e.pointerId, y:e.clientY, start:geometry.normalEnd}
 }
 divider.onpointermove = e => {
   if (splitDrag?.id === e.pointerId) arrange(splitDrag.start + e.clientY - splitDrag.y)
@@ -169,6 +262,7 @@ window.addEventListener('pagehide',finishSplit)
 divider.oninput = () => { arrange(+divider.value); rememberSplit() }
 
 function reset() {
+  cancelDrawer()
   finishSplit()
   clearTimeout(moveTimer)
   moveTimer = 0
@@ -250,7 +344,8 @@ function render(layout) {
     return key
   })
   setupSplit(layout)
-  deck.replaceChildren(...keys,divider)
+  tray.replaceChildren(...keys.filter(key => key.row === 5))
+  deck.replaceChildren(...keys.filter(key => key.row !== 5),tray,divider,cover)
   ready = true
 }
 
@@ -399,10 +494,11 @@ document.addEventListener('selectstart', e => {
 deck.oncontextmenu = e => e.preventDefault()
 let holding
 deck.onpointerdown = e => {
-  if (!ready || splitDrag || contacts.size >= 10) return
+  if (e.target === cover || drawerDrag || slide || !ready || splitDrag || contacts.size >= 10) return
   e.preventDefault()
   const p = point(e)
-  const key = keys.find(({bounds:[l,t,r,b]}) => p.x>=l && p.x<r && p.y>=t && p.y<b)
+  const key = keys.find(({row,bounds:[l,t,r,b]}) =>
+    (!divided || (row === 5) === padFront) && p.x>=l && p.x<r && p.y>=t && p.y<b)
   if (!key) return
   flush()
   const first = contacts.values().next().value

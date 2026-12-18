@@ -45,7 +45,30 @@ input[type=password],textarea {-webkit-user-select:text; user-select:text; -webk
 #failure:not(:empty) {color:#b42332; margin-bottom:12px; font-size:14px}
 #speaker {position:relative; display:grid; place-items:center; width:34px; height:32px; color:var(--hint); border-radius:9px}
 #speaker:focus-within {outline:2px solid var(--accent)}
-#speaker svg {width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round}
+#partition svg,#speaker svg {width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round}
 #speaker.enabled {color:var(--accent)}
 #speaker.enabled .mute,#speaker:not(.enabled) .waves {display:none}
 #sound {position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; font-size:16px}
+
+#partition {color:var(--hint); padding:0 7px}
+#partition svg {vertical-align:middle}
+#partition[aria-pressed=true] {background:var(--accent); color:var(--on)}
+/* 触控板沿键盘表面滑动，收起时由操作区裁掉下方内容。 */
+#tray {position:absolute; inset:auto 0 0; background:var(--base); pointer-events:none}
+#deck[data-front=keyboard] #tray {transform:translateY(var(--travel))}
+#deck[data-front=pad] #tray,#deck[data-front=keyboard] #tray {
+  border-radius:14px 14px 0 0; overflow:hidden; box-shadow:0 -3px 10px #13284624
+}
+#deck[data-front=keyboard] #tray {box-shadow:0 3px 10px #13284624 inset}
+#cover {position:absolute; inset:auto 0 0; height:var(--strip); min-height:0; padding:0;
+  border-radius:14px 14px 0 0; background:color-mix(in srgb,var(--base) 52%,transparent);
+  touch-action:none; cursor:ns-resize}
+#deck[data-front=pad] #cover {inset:0 0 auto; border-radius:0}
+#cover::after {content:""; position:absolute; left:50%; top:0; transform:translate(-50%,-50%);
+  width:44px; height:4px; border-radius:4px; background:var(--hint);
+  box-shadow:0 0 0 4px var(--base),0 2px 6px 3px #13284624}
+#deck[data-front=pad] #cover::after {top:100%}
+#cover.dragging {background:transparent}
+#cover::before {content:""; position:absolute; top:-10px; left:50%; transform:translateX(-50%);
+  width:76px; height:20px}
+#deck[data-front=pad] #cover::before {top:calc(100% - 10px)}
