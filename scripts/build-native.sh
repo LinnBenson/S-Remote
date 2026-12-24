@@ -18,11 +18,12 @@ if [[ ! -d "$source/.git" ]]; then
   git clone --depth 1 --branch 3.34.1 "${SREMOTE_FREERDP_URL:-https://github.com/FreeRDP/FreeRDP.git}" "$source"
 fi
 [[ "$(git -C "$source" rev-parse HEAD)" == "$revision" ]] || { echo "Unexpected FreeRDP revision" >&2; exit 1; }
-# 复用构建目录时不重复应用麦克风补丁。
-patch_file="$PWD/scripts/audin-dictation.patch"
-if ! git -C "$source" apply --reverse --check "$patch_file" 2>/dev/null; then
-  git -C "$source" apply "$patch_file"
-fi
+# 复用构建目录时跳过已应用的补丁。
+for patch_file in "$PWD/scripts/audin-dictation.patch" "$PWD/scripts/remote-scale.patch"; do
+  if ! git -C "$source" apply --reverse --check "$patch_file" 2>/dev/null; then
+    git -C "$source" apply "$patch_file"
+  fi
+done
 # 固定 OpenSSL 版本，构建前校验源码压缩包。
 openssl_version=openssl-4.0.4
 openssl_sha256=88224ea8adb1e1802465e2c9095decc7ab8b44b55b9bcf734745bfc2acfa4cd2

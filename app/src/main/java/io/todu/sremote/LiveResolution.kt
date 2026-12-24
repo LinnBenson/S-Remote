@@ -43,9 +43,11 @@ internal suspend fun applyMonitoredSize(
     observed: StateFlow<Pair<Int, Int>?>,
     send: (Pair<Int, Int>) -> Boolean,
     timeoutMs: Long = 4000,
-    superseded: Boolean = false,
+    previousRequest: Pair<Int, Int>? = null,
 ): LiveResizeResult {
-    if (!superseded && observed.value == size) return LiveResizeResult.APPLIED
+    // 上一条不同尺寸的请求可能仍在传输中，即使画面暂时符合预期也要覆盖它。
+    if (observed.value == size && (previousRequest == null || previousRequest == size))
+        return LiveResizeResult.APPLIED
     if (!send(size)) return LiveResizeResult.UNAVAILABLE
     val actual = withTimeoutOrNull(timeoutMs) { observed.first { it == size } }
     return if (actual == size) LiveResizeResult.APPLIED else LiveResizeResult.UNCONFIRMED

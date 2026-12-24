@@ -28,6 +28,11 @@ class ComputerStore(context: Context) {
         }
         put("symbol", c.symbol.name)
         put("tint", c.tint.name)
+        if (!c.vnc && c.remoteScales.isNotEmpty()) {
+            put("remoteScales", JSONObject().apply {
+                c.remoteScales.forEach { (layout, scale) -> put(layout.name, scale) }
+            })
+        }
         if (c.zoomByLayout.isNotEmpty()) {
             put("zooms", JSONObject().apply {
                 c.zoomByLayout.forEach { (layout, zoom) -> put(layout.name, zoom.toDouble()) }
@@ -48,16 +53,20 @@ class ComputerStore(context: Context) {
                 c.keyboardHeights.forEach { (layout, height) -> put(layout.name, height.toDouble()) }
             })
         }
-        val inner = c.innerResolution
-        if (inner.enabled || inner.width != null) {
-            put("innerResolution", JSONObject().apply {
-                put("enabled", inner.enabled)
-                put("width", inner.width)
-                put("height", inner.height)
-                put("custom", inner.custom)
-                inner.ratio?.let {
-                    put("ratioWidth", it.width)
-                    put("ratioHeight", it.height)
+        if (c.layoutResolutions.isNotEmpty()) {
+            put("layoutResolutions", JSONObject().apply {
+                c.layoutResolutions.forEach { (layout, choice) ->
+                    put(layout.name, JSONObject().apply {
+                        put("automatic", choice == LiveResolution.Automatic)
+                        if (choice is LiveResolution.Manual) {
+                            put("width", choice.width)
+                            put("height", choice.height)
+                            choice.ratio?.let {
+                                put("ratioWidth", it.width)
+                                put("ratioHeight", it.height)
+                            }
+                        }
+                    })
                 }
             })
         }
@@ -84,6 +93,13 @@ class ComputerStore(context: Context) {
         effects=o.optBoolean("effects"), initialZoom=o.optDouble("zoom",1.0).toFloat().coerceIn(localZoomRange),
         symbol = ComputerSymbol.entries.firstOrNull { it.name == o.optString("symbol") } ?: ComputerSymbol.DESKTOP,
         tint = ComputerTint.entries.firstOrNull { it.name == o.optString("tint") } ?: ComputerTint.BLUE,
+        remoteScales = buildMap {
+            val scales = o.optJSONObject("remoteScales") ?: return@buildMap
+            for (layout in KeyboardViewport.entries) {
+                val scale = scales.optInt(layout.name)
+                if (scale in remoteScaleLevels) put(layout, scale)
+            }
+        },
         zoomByLayout = buildMap {
             val zooms = o.optJSONObject("zooms") ?: return@buildMap
             for (layout in KeyboardViewport.entries) {
@@ -115,15 +131,7 @@ class ComputerStore(context: Context) {
             }
         },
         keyboardFraction=o.optDouble("keyboardFraction").toFloat().takeIf{it.isFinite() && it in .26f.. .66f},
-        innerResolution = o.optJSONObject("innerResolution")?.let {
-            InnerResolution(
-                enabled = it.optBoolean("enabled"),
-                width = if (it.isNull("width")) null else it.optInt("width"),
-                height = if (it.isNull("height")) null else it.optInt("height"),
-                custom = it.optBoolean("custom"),
-                ratio = runCatching { ResolutionRatio(it.getInt("ratioWidth"), it.getInt("ratioHeight")) }.getOrNull(),
-            )
-        } ?: InnerResolution(),
+        layoutResolutions = readLayoutResolutions(o),
         customResolution=o.optBoolean("customResolution"),
         ratioLock=runCatching { ResolutionRatio(o.getInt("ratioWidth"),o.getInt("ratioHeight")) }.getOrNull(),
         frameRefresh=runCatching { FrameRefresh.valueOf(o.optString("frameRefresh")) }.getOrDefault(FrameRefresh.REALTIME),
@@ -131,4 +139,24 @@ class ComputerStore(context: Context) {
             ?: AdaptiveFill.OFF,
         keyboardFn=o.optBoolean("keyboardFn",false)
     )
+
+    // 未保存的布局跟随配置，明确选择的自动模式则覆盖手动默认值。
+    private fun readLayoutResolutions(o: JSONObject) = buildMap<KeyboardViewport, LiveResolution> {
+        val sizes = o.optJSONObject("layoutResolutions") ?: return@buildMap
+        val fill = AdaptiveFill.entries.firstOrNull { it.name == o.optString("adaptiveFill") } ?: AdaptiveFill.OFF
+        for (layout in KeyboardViewport.entries) {
+            val size = sizes.optJSONObject(layout.name) ?: continue
+            if (size.optBoolean("automatic")) {
+                put(layout, LiveResolution.Automatic)
+                continue
+            }
+            val width = size.optInt("width")
+            val height = size.optInt("height")
+            if (manualSizeError(width, height, fill) != null) continue
+            val ratio = if (size.has("ratioWidth")) runCatching {
+                ResolutionRatio(size.getInt("ratioWidth"), size.getInt("ratioHeight"))
+            }.getOrNull() else null
+            put(layout, LiveResolution.Manual(width, height, ratio))
+        }
+    }
 }

@@ -69,8 +69,8 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
     )
     val device = devices.firstOrNull { it.id == candidate?.id } ?: candidate
     val vnc = device?.vnc == true
+    val remoteScale = device?.remoteScales?.get(layout).takeUnless { vnc }
     val resize = !vnc || device?.vncResize == true
-    val inner = resize && device?.usesInner(layout) == true
     val client = session.lan.peer
     var temporaryMode by remember(client, layout) { mutableStateOf(KeyboardMode.HIDDEN) }
     SessionScreen(
@@ -81,9 +81,8 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
         device?.zoomByLayout?.get(layout)
             ?: if (device != null && (vnc || device.adaptiveFill == AdaptiveFill.OFF)) device.initialZoom else 1f,
         if (resize) device?.adaptiveFill ?: AdaptiveFill.OFF else AdaptiveFill.OFF,
-        device?.takeIf { resize }?.forScreen(inner)?.liveSize() ?: LiveResolution.Automatic,
-        inner,
-        resize && device?.innerResolution?.enabled == true,
+        device?.takeIf { resize }?.resolutionFor(layout) ?: LiveResolution.Automatic,
+        resize && !device?.layoutResolutions.isNullOrEmpty(),
         layout,
         device?.keyboardHeights?.get(layout) ?: device?.keyboardFraction,
         mouse = device?.mouseLayouts?.contains(layout) == true,
@@ -95,6 +94,13 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
         },
         initialFn = candidate?.keyboardFn ?: false,
         keyboardSettings = keyboardSettings,
+        remoteScale = remoteScale,
+        saveRemoteScale = { scale ->
+            storeSessionPreference {
+                val scales = if (scale == null) it.remoteScales - layout else it.remoteScales + (layout to scale)
+                it.copy(remoteScales = scales)
+            }
+        },
         saveZoom = { value ->
             storeSessionPreference { it.copy(zoomByLayout = it.zoomByLayout + (layout to value)) }
         },
@@ -106,12 +112,12 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
         saveKeyboardFn = { enabled -> storeSessionPreference { it.copy(keyboardFn = enabled) } },
         saveLiveResolution = { choice ->
             storeSessionPreference {
-                val updated = it.updateScreen(inner, choice)
+                val updated = it.rememberResolution(layout, choice)
                 if (vnc) updated.copy(vncResize = true, adaptiveFill = if (resize) it.adaptiveFill else AdaptiveFill.OFF) else updated
             }
         },
         start = { w, h ->
-            val p = candidate
+            val p = device
             val key = auth
             if (p != null && key != null && link == LinkState.CLOSED) {
                 session.start(
@@ -122,7 +128,8 @@ private fun ComputerState.ActiveSession(session: RdpSession, fold: android.graph
                     h,
                     context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED,
-                    inner = inner,
+                    layout = layout,
+                    remoteScale = remoteScale,
                 )
                 auth = null
             }

@@ -89,6 +89,7 @@ class RdpSession(app: Application) :
     }
 
     val drawVersion = MutableStateFlow(0L)
+    internal val cursorVersion = MutableStateFlow(0L)
     private val _remoteResolution = MutableStateFlow<Pair<Int, Int>?>(null)
     val remoteResolution = _remoteResolution.asStateFlow()
     val frameLock = Any()
@@ -118,42 +119,60 @@ class RdpSession(app: Application) :
     @Volatile private var savedCredentials: Pair<String, String>? = null
     private var dims = 1280 to 720
     @Volatile private var lastResizeRequest: Pair<Int, Int>? = null
-    @Volatile private var innerScreen = false
+    @Volatile private var activeLayout = KeyboardViewport.COMPACT_PORTRAIT
+    internal var requestedScale: Int? = null
+    private var sentScale: Int? = null
     private var screenResizePending = false
+    private var pendingDesktopSize: Pair<Int, Int>? = null
     private val _vncResizable = MutableStateFlow(false)
     val vncResizable = _vncResizable.asStateFlow()
     private val _liveResizeBusy = MutableStateFlow(false)
     val liveResizeBusy = _liveResizeBusy.asStateFlow()
 
+    // 显示控制通道只回报像素尺寸，倍率单独去重，避免等待不会到来的尺寸回调。
+    internal fun applyRemoteScale(): Boolean {
+        if (sentScale == requestedScale) return true
+        if (!active() || _liveResizeBusy.value || vnc != null) return false
+        // 切屏请求尚未回报时，倍率更新也要带上新尺寸，避免把画面改回旧尺寸。
+        return sendRdpLayout(instance, pendingDesktopSize ?: remoteResolution.value ?: return false)
+    }
+
+    private fun sendRdpLayout(id: Long, size: Pair<Int, Int>): Boolean {
+        val scale = requestedScale
+        val (width, height) = size
+        if (id == 0L) return false
+        val sent = LibFreeRDP.sendMonitorLayout(
+            id, width, height, scale ?: 100,
+            remoteMillimeters(width, scale), remoteMillimeters(height, scale),
+        )
+        if (!sent) return false
+        sentScale = scale
+        return true
+    }
+
     /** 窗口变化会取消上一次等待。发送成功不代表远端已经切换尺寸。 */
-    suspend fun resizeDesktop(w: Int, h: Int, inner: Boolean): Boolean {
-        val computer = profile?.forScreen(inner) ?: return true
+    suspend fun resizeDesktop(w: Int, h: Int, layout: KeyboardViewport): Boolean {
+        val base = profile ?: return true
+        val computer = base.forViewport(layout)
         if (computer.vnc && (!computer.vncResize || !_vncResizable.value)) return true
         if (_liveResizeBusy.value || !active() || w <= 0 || h <= 0) return true
         // 换屏后以稳定的新视口为固定轴基准，手动尺寸只在换屏时重新请求。
-        if (innerScreen != inner) {
-            innerScreen = inner
+        if (activeLayout != layout) {
+            activeLayout = layout
+            // 自动固定轴以进入该布局时的视口为准，不受其他布局是否保存过分辨率影响。
             dims = w to h
-            screenResizePending = true
+            screenResizePending = base.layoutResolutions.isNotEmpty()
         }
         if (!computer.vnc && !screenResizePending && computer.width != null && computer.adaptiveFill == AdaptiveFill.OFF) return true
         val target = computer.desktopSize(w, h, dims)
         val id = instance
         val client = vnc
-        // 快速展开后又折回时，旧请求可能还在路上，即便当前尺寸相同也要覆盖它。
-        val superseded = lastResizeRequest?.let { it != target } == true
-        val result = applyMonitoredSize(
-            target,
-            remoteResolution,
-            { size ->
-                val sent = client?.requestSize(size.first, size.second)
-                    ?: (id != 0L && LibFreeRDP.sendMonitorLayout(id, size.first, size.second))
-                if (sent) lastResizeRequest = size
-                sent
-            },
-            timeoutMs = 2400,
-            superseded = superseded,
-        )
+        pendingDesktopSize = target
+        val result = try {
+            requestDesktopSize(target, id, client, timeoutMs = 2400)
+        } finally {
+            if (pendingDesktopSize === target) pendingDesktopSize = null
+        }
         if (result == LiveResizeResult.APPLIED && id == instance) screenResizePending = false
         // 不重复向拒绝调节尺寸的 VNC 服务端发送同一请求。
         if (client != null) {
@@ -163,10 +182,29 @@ class RdpSession(app: Application) :
         return result == LiveResizeResult.APPLIED || id != instance || !active()
     }
 
+    /** 切屏和手动应用共用发送与确认逻辑，防止旧连接的请求写入新会话。 */
+    private suspend fun requestDesktopSize(
+        target: Pair<Int, Int>,
+        id: Long,
+        client: VncClient?,
+        timeoutMs: Long,
+    ) = applyMonitoredSize(
+        target,
+        remoteResolution,
+        send = { size ->
+            val sent = id == instance && client === vnc && active() &&
+                (client?.requestSize(size.first, size.second) ?: sendRdpLayout(id, size))
+            if (sent) lastResizeRequest = size
+            sent
+        },
+        timeoutMs = timeoutMs,
+        previousRequest = lastResizeRequest,
+    )
+
     internal suspend fun changeResolution(
         choice: LiveResolution,
         viewport: Pair<Int, Int>?,
-        inner: Boolean,
+        layout: KeyboardViewport,
     ): LiveResizeResult {
         val id = instance
         val client = vnc
@@ -174,36 +212,22 @@ class RdpSession(app: Application) :
         if (!active() || _liveResizeBusy.value) return LiveResizeResult.UNAVAILABLE
         val current = profile ?: return LiveResizeResult.UNAVAILABLE
         val base = if (current.vnc && !current.vncResize) current.copy(adaptiveFill = AdaptiveFill.OFF) else current
-        val updated = base.updateScreen(inner, choice)
-        val computer = updated.forScreen(inner)
+        val updated = base.rememberResolution(layout, choice)
+        val computer = updated.forViewport(layout)
         if (choice is LiveResolution.Manual && manualSizeError(choice.width, choice.height, computer.adaptiveFill) != null)
             return LiveResizeResult.INVALID
         if (viewport == null && (choice == LiveResolution.Automatic || computer.adaptiveFill != AdaptiveFill.OFF))
             return LiveResizeResult.INVALID
         val view = viewport ?: dims
-        val requested = computer.desktopSize(view.first, view.second, if (inner != innerScreen) view else dims)
+        val requested = computer.desktopSize(view.first, view.second, if (layout != activeLayout) view else dims)
         _liveResizeBusy.value = true
         try {
-            val result =
-                applyMonitoredSize(
-                    requested,
-                    remoteResolution,
-                    { pair ->
-                        val sent =
-                            id == instance &&
-                                active() &&
-                                client === vnc &&
-                                (client?.requestSize(pair.first, pair.second)
-                                    ?: (id != 0L && LibFreeRDP.sendMonitorLayout(id, pair.first, pair.second)))
-                        if (sent) lastResizeRequest = pair
-                        sent
-                    },
-                )
+            val result = requestDesktopSize(requested, id, client, timeoutMs = 4000)
             if (id != instance || client !== vnc || !active()) return LiveResizeResult.UNAVAILABLE
             if (result == LiveResizeResult.APPLIED) {
                 profile = if (client == null) updated else updated.copy(vncResize = true)
-                if (innerScreen != inner) dims = view
-                innerScreen = inner
+                if (activeLayout != layout) dims = view
+                activeLayout = layout
                 screenResizePending = false
                 lastResizeRequest = requested
                 negotiated.value = ""
@@ -232,7 +256,12 @@ class RdpSession(app: Application) :
 
     // 即使按下后已松开，也不能把等待中的语音粘贴到新选择的位置。
     private var inputRevision = 0L
+    private fun prioritizeInput() {
+        if (visible) vnc?.input() ?: scheduler.input()
+    }
+
     private val keys = RemoteKeys { vk, down ->
+        prioritizeInput()
         if (down) inputRevision++
         val id = instance
         val ok =
@@ -244,6 +273,7 @@ class RdpSession(app: Application) :
     }
 
     private val buttons = PointerButtons { right, down ->
+        prioritizeInput()
         if (down) inputRevision++
         vnc?.button(mouseX.roundToInt(), mouseY.roundToInt(), right, down) ?: LibFreeRDP.sendCursorEvent(
             instance, mouseX.roundToInt(), mouseY.roundToInt(), rdpPointerButtonFlags(right, down)
@@ -251,6 +281,10 @@ class RdpSession(app: Application) :
     }
 
     fun cursor() = mouseX to mouseY
+
+    private fun repaintCursor() {
+        if (visible) cursorVersion.update { it + 1 }
+    }
 
     private fun repaint() {
         if (visible) drawVersion.update { it + 1 }
@@ -302,11 +336,13 @@ class RdpSession(app: Application) :
         width: Int,
         height: Int,
         micAllowed: Boolean,
-        inner: Boolean = false,
+        layout: KeyboardViewport,
+        remoteScale: Int? = null,
     ) {
         if (instance != 0L || vnc != null) return
         profile = p
-        innerScreen = inner
+        requestedScale = remoteScale
+        activeLayout = layout
         screenResizePending = false
         _remoteResolution.value = null
         savedCredentials = username to password
@@ -336,12 +372,13 @@ class RdpSession(app: Application) :
     }
 
     private fun connect() {
-        val p = profile?.let { if (it.vnc) it else it.forScreen(innerScreen) } ?: return
+        val p = profile?.forViewport(activeLayout) ?: return
         if (instance != 0L || _state.value == LinkState.CONNECTING) return
         recovery.stop()
         error.value = ""
         negotiated.value = ""
         lastResizeRequest = null
+        pendingDesktopSize = null
         intentional = false
         blockedRecovery = false
         _state.value = LinkState.CONNECTING
@@ -352,6 +389,8 @@ class RdpSession(app: Application) :
             return
         }
         val size = dims
+        val scale = requestedScale
+        sentScale = scale
         val mic = microphone
         viewModelScope.launch(Dispatchers.IO) {
             val prepared = try {
@@ -359,7 +398,7 @@ class RdpSession(app: Application) :
                 // 只给底层协商文字通道，手机剪贴板监听和普通发送仍读取原电脑配置。
                 val profile = networkProfile.voiceTransport(VoiceOptions(appContext).enabled)
                 ConnectionPreparation.prepare(
-                    appContext, p.encoder, profile.arguments(size.first, size.second, mic)
+                    appContext, p.encoder, profile.arguments(size.first, size.second, mic, scale)
                 )
             } catch (_: IllegalArgumentException) {
                 ConnectionPreparation(error = "请检查连接参数。")
@@ -470,6 +509,14 @@ class RdpSession(app: Application) :
     }
 
     fun cancelRecovery() = recovery.stop()
+
+    /** 断线期间也可能旋转或折叠，重试时使用当前布局发起协商。 */
+    internal fun prepareRetry(layout: KeyboardViewport, width: Int, height: Int) {
+        if (_state.value != LinkState.FAILED || width <= 0 || height <= 0) return
+        activeLayout = layout
+        dims = width to height
+        screenResizePending = false
+    }
 
     fun retry() {
         if (_state.value == LinkState.FAILED) connect()
@@ -606,7 +653,7 @@ class RdpSession(app: Application) :
 
     private fun noteNegotiatedSize(width: Int, height: Int, bpp: Int) {
         val p = profile ?: return
-        val expected = lastResizeRequest ?: p.forScreen(innerScreen).desktopSize(dims.first, dims.second)
+        val expected = lastResizeRequest ?: p.forViewport(activeLayout).desktopSize(dims.first, dims.second)
         negotiated.value =
             if (expected != (width to height) || (p.colorDepth != null && p.colorDepth != bpp))
                 "远端实际使用 ${width} × ${height} · ${bpp} 位"
@@ -620,6 +667,7 @@ class RdpSession(app: Application) :
             if (instance != inst || intentional) return@post
             if (_state.value != LinkState.RECONNECTING) main.postDelayed(reconnectTimeout, 45_000)
             timing.reconnecting()
+            sentScale = 0
             buttons.release(sendNow = false)
             keys.retainReleasesForReconnect()
             lastResizeRequest = null
@@ -803,20 +851,20 @@ class RdpSession(app: Application) :
                 x.coerceIn(0, w - 1),
                 y.coerceIn(0, h - 1),
             )
-        repaint()
+        repaintCursor()
     }
 
     override fun OnPointerSetNull() {
         if (remotePointer.hidden) return
         remotePointer = RemotePointer(null, hidden = true)
-        repaint()
+        repaintCursor()
     }
 
     override fun OnPointerSetDefault() {
         val current = remotePointer
         if (current.bitmap == null && !current.hidden) return
         remotePointer = RemotePointer(null)
-        repaint()
+        repaintCursor()
     }
 
     override fun OnRailWindowUpdate(id: Long, w: Int, h: Int, p: IntArray) = Unit
@@ -970,6 +1018,7 @@ class RdpSession(app: Application) :
             notifyInput("文本过长，请分段输入")
             return false
         }
+        prioritizeInput()
         vnc?.let { return it.text(text) }
         if (!LibFreeRDP.isUnicodeInputSupported(instance)) {
             if (!canTypeAsKeys(text)) offerRemoteCopy(text)
@@ -1005,8 +1054,9 @@ class RdpSession(app: Application) :
         val changedMode = pointerFollowsViewport != follow
         pointerFollowsViewport = follow
         if (!changedMode && px == oldX && py == oldY) return
+        prioritizeInput()
         vnc?.pointer(px, py) ?: LibFreeRDP.sendCursorEvent(instance, px, py, 0x0800)
-        repaint()
+        repaintCursor()
     }
 
     fun button(right: Boolean = false, down: Boolean) {
@@ -1022,6 +1072,7 @@ class RdpSession(app: Application) :
 
     internal fun scrollDeck(direction: DeckScroll) {
         if (!active()) return
+        prioritizeInput()
         vnc?.let {
             val bit = when (direction) {
                 DeckScroll.UP -> 8

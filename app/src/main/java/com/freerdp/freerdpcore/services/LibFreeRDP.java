@@ -185,7 +185,7 @@ public class LibFreeRDP
 	private static native boolean freerdp_send_clipboard_image_data(long inst, byte[] data,
 	                                                                String mimeType);
 
-	private static native boolean freerdp_send_monitor_layout(long inst, int width, int height);
+	private static native boolean freerdp_send_monitor_layout(long inst, int width, int height, int scale, int mmWidth, int mmHeight);
 
 	private static native String freerdp_get_last_error_string(long inst);
 
@@ -310,9 +310,9 @@ public class LibFreeRDP
 		return freerdp_send_clipboard_image_data(inst, data, mimeType);
 	}
 
-	public static boolean sendMonitorLayout(long inst, int width, int height)
+	public static boolean sendMonitorLayout(long inst, int width, int height, int scale, int mmWidth, int mmHeight)
 	{
-		return freerdp_send_monitor_layout(inst, width, height);
+		return freerdp_send_monitor_layout(inst, width, height, scale, mmWidth, mmHeight);
 	}
 
 	private static void OnConnectionSuccess(long inst)

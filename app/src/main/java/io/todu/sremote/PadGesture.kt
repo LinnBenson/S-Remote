@@ -10,12 +10,18 @@ internal class PadGesture(private val slop: Float, private val send: (PadAction)
     private var span = 0f
 
     fun begin(a: DeckInput.Point, b: DeckInput.Point) {
-        span = hypot(a.x - b.x, a.y - b.y)
+        begin(hypot(a.x - b.x, a.y - b.y))
+    }
+
+    fun begin(distance: Float) {
+        span = distance
     }
 
     /** 指距变化要明显大于中心位移，避免平行滚动时误判。锁定后按指距分档。 */
-    fun pinch(a: DeckInput.Point, b: DeckInput.Point, travel: Float, locked: Boolean): Boolean {
-        val distance = hypot(a.x - b.x, a.y - b.y)
+    fun pinch(a: DeckInput.Point, b: DeckInput.Point, travel: Float, locked: Boolean): Boolean =
+        pinch(hypot(a.x - b.x, a.y - b.y), travel, locked)
+
+    fun pinch(distance: Float, travel: Float, locked: Boolean): Boolean {
         val delta = distance - span
         if (!locked && (abs(delta) < slop * 2 || abs(delta) < travel * 1.5f)) return false
         val step = slop * 2.5f

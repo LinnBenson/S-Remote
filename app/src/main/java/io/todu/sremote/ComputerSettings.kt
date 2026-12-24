@@ -147,20 +147,8 @@ private fun ComputerState.DesktopOptions(requestMic: () -> Unit) {
 
 @Composable
 internal fun ResolutionSettings(editing: Computer, update: (Computer) -> Unit) {
-
-    GroupName(if (editing.innerResolution.enabled) "外屏分辨率" else "分辨率")
+    GroupName("默认分辨率")
     ResolutionFields(editing, update)
-    Spacer(Modifier.height(12.dp))
-    val inner = editing.innerResolution
-    Group {
-        ToggleRow("单独设置折叠屏分辨率", inner.enabled, "monitor") {
-            update(editing.copy(innerResolution = inner.copy(enabled = it)))
-        }
-    }
-    if (inner.enabled) {
-        GroupName("内屏分辨率")
-        ResolutionFields(editing.forScreen(true)) { update(editing.withInnerSize(it)) }
-    }
     Spacer(Modifier.height(12.dp))
     Group {
         Choice(

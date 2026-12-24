@@ -1,5 +1,6 @@
 package io.todu.sremote
 
+import android.os.SystemClock
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
@@ -11,11 +12,34 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 单独串行写入，等待远端画面时鼠标和键盘仍然可用。 */
 internal class VncClient {
     private val socket = Socket()
-    private val writes = Channel<DataOutputStream.() -> Unit>(512)
+    private val writes = VncWrites()
+    private val interaction = InteractionRefresh()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var interval = 0L
+
+    fun input() {
+        if (interval > 0 && interaction.input(SystemClock.uptimeMillis())) wake.trySend(Unit)
+    }
+
+    /** 长间隔等待可被首次输入唤醒，连续输入仍限制请求频率。 */
+    private suspend fun waitForNextFrame() {
+        if (interval == 0L) return
+        // 上一帧解码期间的通知已反映在交互窗口中，不能占用下次等待的唤醒机会。
+        wake.tryReceive()
+        val start = SystemClock.uptimeMillis()
+        val wait = interaction.interval(start, interval)
+        if (wait < interval) {
+            delay(wait)
+            return
+        }
+        withTimeoutOrNull(wait) { wake.receive() }
+    }
+
     private var mask = 0
     @Volatile private var region = VncRegion(0, 0, 1, 1)
     @Volatile private var monitor: VncMonitor? = null
@@ -32,8 +56,8 @@ internal class VncClient {
         runCatching { socket.close() }
     }
 
-    private fun send(packet: DataOutputStream.() -> Unit): Boolean {
-        if (writes.trySend(packet).isSuccess) return true
+    private fun send(move: Boolean = false, packet: DataOutputStream.() -> Unit): Boolean {
+        if (writes.offer(move, packet)) return true
         // 丢弃松键会使远端一直按住按键，网络严重积压时结束会话。
         close()
         return false
@@ -79,16 +103,18 @@ internal class VncClient {
     fun button(x: Int, y: Int, right: Boolean, down: Boolean): Boolean {
         val bit = if (right) 4 else 1
         mask = if (down) mask or bit else mask and bit.inv()
-        return pointer(x, y)
+        return sendPointer(x, y, 0, move = false)
     }
 
-    fun pointer(x: Int, y: Int, wheel: Int = 0): Boolean {
+    fun pointer(x: Int, y: Int, wheel: Int = 0) = sendPointer(x, y, wheel, move = wheel == 0)
+
+    private fun sendPointer(x: Int, y: Int, wheel: Int, move: Boolean): Boolean {
         val held = mask
         val a = region
         val px = a.x + x.coerceIn(0, a.width - 1)
         val py = a.y + y.coerceIn(0, a.height - 1)
         // 滚轮按下和松开成对发送，整组只刷新一次输出流。
-        return send {
+        return send(move) {
             if (wheel == 0) pointerEvent(held, px, py)
             else repeat(wheelMultiplier) {
                 pointerEvent(held or wheel, px, py)
@@ -131,6 +157,7 @@ internal class VncClient {
             val input = DataInputStream(socket.getInputStream().buffered(65536))
             val output = DataOutputStream(socket.getOutputStream().buffered())
             authenticateVnc(input, output, password)
+            interval = profile.frameRefresh.intervalMs
             wheelMultiplier = profile.vncWheel
             val frames = VncFrames(input, clipboard, profile, { area, single, changed ->
                 region = area
@@ -142,10 +169,7 @@ internal class VncClient {
                 output.configureVnc(profile.vncLowColor)
                 launch(Dispatchers.IO) {
                     try {
-                        for (packet in writes) {
-                            packet(output)
-                            output.flush()
-                        }
+                        writes.drain(output)
                     } finally {
                         close()
                     }
@@ -166,7 +190,7 @@ internal class VncClient {
                             pending = requestFrame(frames.region, true)
                     }
                     present()
-                    delay(profile.frameRefresh.intervalMs)
+                    waitForNextFrame()
                 }
             }
         } finally {

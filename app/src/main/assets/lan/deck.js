@@ -556,6 +556,13 @@ function points(kind,list,index = -1) {
   send(data)
 }
 let lastMove = -Infinity
+// 只对移动包退让，按下和松开仍通过 flush 立即提交。
+function motionInterval() {
+  const queued = socket?.bufferedAmount || 0
+  if (queued > 512) return 32
+  if (queued > 128) return 16
+  return 8
+}
 function flush() {
   clearTimeout(moveTimer)
   moveTimer = 0
@@ -568,7 +575,7 @@ function flush() {
 // 发送队列繁忙时只保留每个触点的最新绝对位置，按下和抬起仍立即刷新。
 function flushMotion() {
   if (socket?.bufferedAmount > 512 && moves.size) {
-    moveTimer = setTimeout(flushMotion,16)
+    moveTimer = setTimeout(flushMotion,motionInterval())
     return
   }
   flush()
@@ -669,9 +676,10 @@ deck.onpointermove = e => {
   if (contacts.get(e.pointerId)?.row !== 5) return
   moves.set(e.pointerId,point(e))
   // 多指移动按触点合并，避免平行滑动时先到的一指被识别为捏合。
-  const wait = 8 - (performance.now() - lastMove)
+  const interval = motionInterval()
+  const wait = interval - (performance.now() - lastMove)
   if (contacts.size > 1 && wait <= 0) {
-    if (!moveTimer) moveTimer = setTimeout(flushMotion, 8)
+    if (!moveTimer) moveTimer = setTimeout(flushMotion, interval)
   } else if (wait <= 0 && !moveTimer) flushMotion()
   else if (!moveTimer) moveTimer = setTimeout(flushMotion,wait)
 }

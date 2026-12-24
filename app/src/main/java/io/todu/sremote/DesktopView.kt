@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.View
 import android.view.ViewConfiguration
+import android.widget.FrameLayout
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -22,12 +23,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.math.abs
+import kotlin.math.hypot
 
 internal fun pointerScale(w: Int, h: Int, density: Float): Float =
     density * minOf(1f, 15f / maxOf(w, h))
 
 /** 绘制远端桌面和光标，并将本地输入映射到远端坐标。 */
-class DesktopView(context: Context) : View(context) {
+class DesktopView(context: Context) : FrameLayout(context) {
+    // 光标单独记录绘图指令。移动时只更新这一层，不占用桌面像素锁。
+    private val cursorLayer = object : View(context) {
+        override fun onDraw(canvas: Canvas) = drawCursor(canvas)
+    }
+
     var session: RdpSession? = null
     var relativeMode = false
     var deckVisible = false
@@ -74,7 +81,6 @@ class DesktopView(context: Context) : View(context) {
     private var two = false
     private var moved = false
     private var held = false
-    private var lastSpan = 0f
     private var wheel = 0f
     private var externalButtons = 0
     private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -151,6 +157,8 @@ class DesktopView(context: Context) : View(context) {
     }
 
     init {
+        setWillNotDraw(false)
+        addView(cursorLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         isFocusable = true
         isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -178,7 +186,32 @@ class DesktopView(context: Context) : View(context) {
         zoom = v
         panX = 0f
         panY = 0f
+        refreshDesktop()
+    }
+
+    internal fun refreshDesktop() {
+        cursorLayer.invalidate()
         invalidate()
+    }
+
+    /** 仅当跟随鼠标需要平移视口时才连同桌面一起重绘。 */
+    internal fun refreshCursor() {
+        val s = session ?: return
+        if (!deckVisible && !relativeMode && !webKeyboardConnected) return
+        if (!fitting && s.pointerFollowsViewport) {
+            val cursor = s.cursor()
+            val g = geometry()
+            if (g != null && cursor != lastCursor) {
+                lastCursor = cursor
+                val offset = g.panToReveal(cursor.first, cursor.second, width, height, slop.toFloat())
+                if (panX != offset.first || panY != offset.second) {
+                    panX = offset.first
+                    panY = offset.second
+                    invalidate()
+                }
+            }
+        }
+        cursorLayer.invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -188,18 +221,7 @@ class DesktopView(context: Context) : View(context) {
         s.beginDraw()
         synchronized(s.frameLock) {
             val f = s.frame ?: return
-            var g = geometry() ?: return
-            val cursor = s.cursor()
-            if ((deckVisible || relativeMode || webKeyboardConnected) && !fitting && s.pointerFollowsViewport && cursor != lastCursor) {
-                val offset =
-                    g.panToReveal(cursor.first, cursor.second, width, height, slop.toFloat())
-                if (panX != offset.first || panY != offset.second) {
-                    panX = offset.first
-                    panY = offset.second
-                    g = geometry() ?: return
-                }
-            }
-            lastCursor = cursor
+            val g = geometry() ?: return
             s.scheduler.displayedFrame(f)?.let { visible ->
                 desktopRect.set(
                     g.left,
@@ -209,44 +231,50 @@ class DesktopView(context: Context) : View(context) {
                 )
                 canvas.drawBitmap(visible, null, desktopRect, paint)
             }
-            val pointer = s.remotePointer
-            if (
-                (deckVisible || relativeMode || webKeyboardConnected) &&
-                    (!pointer.hidden || webKeyboardConnected || relativeMode || s.pointerFollowsViewport) &&
-                    s.state.value == LinkState.CONNECTED
-            ) {
-                val x = g.left + cursor.first * g.scale
-                val y = g.top + cursor.second * g.scale
-                val dp = resources.displayMetrics.density
-                val image = pointer.bitmap
-                if (image != null) {
-                    val scale = pointerScale(image.width, image.height, dp)
-                    val left = x - pointer.hotX * scale
-                    val top = y - pointer.hotY * scale
-                    cursorRect.set(
-                        left,
-                        top,
-                        left + image.width * scale,
-                        top + image.height * scale,
-                    )
-                    canvas.drawBitmap(image, null, cursorRect, paint)
-                } else {
-                    cursorPath.rewind()
-                    cursorPath.apply {
-                        moveTo(x, y)
-                        lineTo(x + 3.5f * dp, y + 13 * dp)
-                        lineTo(x + 6.5f * dp, y + 8 * dp)
-                        lineTo(x + 11f * dp, y + 5.5f * dp)
-                        close()
-                    }
-                    cursorPaint.style = Paint.Style.FILL
-                    cursorPaint.color = Color.WHITE
-                    canvas.drawPath(cursorPath, cursorPaint)
-                    cursorPaint.style = Paint.Style.STROKE
-                    cursorPaint.strokeWidth = 1.1f * dp
-                    cursorPaint.color = Color.BLACK
-                    canvas.drawPath(cursorPath, cursorPaint)
+        }
+    }
+
+    private fun drawCursor(canvas: Canvas) {
+        val s = session ?: return
+        val g = geometry() ?: return
+        val cursor = s.cursor()
+        val pointer = s.remotePointer
+        if (
+            (deckVisible || relativeMode || webKeyboardConnected) &&
+                (!pointer.hidden || webKeyboardConnected || relativeMode || s.pointerFollowsViewport) &&
+                s.state.value == LinkState.CONNECTED
+        ) {
+            val x = g.left + cursor.first * g.scale
+            val y = g.top + cursor.second * g.scale
+            val dp = resources.displayMetrics.density
+            val image = pointer.bitmap
+            if (image != null) {
+                val scale = pointerScale(image.width, image.height, dp)
+                val left = x - pointer.hotX * scale
+                val top = y - pointer.hotY * scale
+                cursorRect.set(
+                    left,
+                    top,
+                    left + image.width * scale,
+                    top + image.height * scale,
+                )
+                canvas.drawBitmap(image, null, cursorRect, paint)
+            } else {
+                cursorPath.rewind()
+                cursorPath.apply {
+                    moveTo(x, y)
+                    lineTo(x + 3.5f * dp, y + 13 * dp)
+                    lineTo(x + 6.5f * dp, y + 8 * dp)
+                    lineTo(x + 11f * dp, y + 5.5f * dp)
+                    close()
                 }
+                cursorPaint.style = Paint.Style.FILL
+                cursorPaint.color = Color.WHITE
+                canvas.drawPath(cursorPath, cursorPaint)
+                cursorPaint.style = Paint.Style.STROKE
+                cursorPaint.strokeWidth = 1.1f * dp
+                cursorPaint.color = Color.BLACK
+                canvas.drawPath(cursorPath, cursorPaint)
             }
         }
     }
@@ -291,7 +319,7 @@ class DesktopView(context: Context) : View(context) {
                 moved = false
                 two = false
                 held = false
-                lastSpan = 0f
+                multiTouch.end()
                 tapTransform = g
                 if (!dragCandidate) {
                     tapX = g.x(firstX)
@@ -307,38 +335,15 @@ class DesktopView(context: Context) : View(context) {
                     held = false
                 }
                 two = true
-                if (e.pointerCount > 1) {
-                    oldX = (e.getX(0) + e.getX(1)) / 2
-                    oldY = (e.getY(0) + e.getY(1)) / 2
-                    lastSpan = span(e)
-                }
+                updateMultiTouch(e, begin = true)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (e.pointerCount > 1) {
-                    val x = (e.getX(0) + e.getX(1)) / 2
-                    val y = (e.getY(0) + e.getY(1)) / 2
-                    val current = span(e)
-                    if (abs(current - lastSpan) < 4f) {
-                        val dx =
-                            (g.left + x - oldX).coerceIn(
-                                (width - g.srcW * g.scale).coerceAtMost(0f),
-                                0f,
-                            )
-                        val dy =
-                            (g.top + y - oldY).coerceIn(
-                                (height - g.srcH * g.scale).coerceAtMost(0f),
-                                0f,
-                            )
-                        panX = dx + (g.srcW * g.scale - width) / 2
-                        panY = dy + (g.srcH * g.scale - height) / 2
-                        invalidate()
-                    }
-                    oldX = x
-                    oldY = y
-                    lastSpan = current
-                } else if (!two && !longPressed) {
-                    moveTouch(e, s, g)
-                }
+                if (e.pointerCount > 1) updateMultiTouch(e, begin = false)
+                else if (!two && !longPressed) moveTouch(e, s, g)
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                updateMultiTouch(e, begin = false)
+                multiTouch.end()
             }
             MotionEvent.ACTION_UP -> {
                 ui.removeCallbacks(touchRightClick)
@@ -395,7 +400,44 @@ class DesktopView(context: Context) : View(context) {
         touchWheel = scrollByDistance(touchWheel + delta, wheelStep, horizontalScroll, s::scrollDeck)
     }
 
-    private fun span(e: MotionEvent) = abs(e.getX(0) - e.getX(1)) + abs(e.getY(0) - e.getY(1))
+    private val multiTouch = DesktopTouchGesture(
+        slop.toFloat(),
+        zoomContent = { action -> session?.let { it.padAction(action, it.inputEpoch.value) } },
+        scroll = { session?.scrollDeck(it) },
+        pan = ::panDesktop,
+    )
+
+    private fun updateMultiTouch(event: MotionEvent, begin: Boolean) {
+        val count = event.pointerCount
+        if (count !in 2..3 || longPressed) {
+            multiTouch.end()
+            return
+        }
+        var x = 0f
+        var y = 0f
+        for (i in 0 until count) {
+            x += event.getX(i)
+            y += event.getY(i)
+        }
+        val span = if (count == 2) hypot(event.x - event.getX(1), event.y - event.getY(1)) else 0f
+        if (begin) multiTouch.begin(count, x / count, y / count, span, zoom)
+        else multiTouch.move(count, x / count, y / count, span, wheelStep)
+    }
+
+    /** 只在超出视口的方向平移，抵达边缘后不再触发重绘。 */
+    private fun panDesktop(dx: Float, dy: Float) {
+        val g = geometry() ?: return
+        val overflowX = (g.srcW * g.scale - width).coerceAtLeast(0f)
+        val overflowY = (g.srcH * g.scale - height).coerceAtLeast(0f)
+        val left = (g.left + dx).coerceIn(-overflowX, 0f)
+        val top = (g.top + dy).coerceIn(-overflowY, 0f)
+        val nextX = left + overflowX / 2
+        val nextY = top + overflowY / 2
+        if (nextX == panX && nextY == panY) return
+        panX = nextX
+        panY = nextY
+        refreshDesktop()
+    }
 
     override fun performClick(): Boolean {
         super.performClick()
@@ -611,6 +653,7 @@ class DesktopView(context: Context) : View(context) {
     internal fun resetInput() {
         virtualKeys?.clear()
         mouseGestures?.cancel()
+        multiTouch.end()
         ui.removeCallbacks(touchRightClick)
         if (held || (externalButtons and MotionEvent.BUTTON_PRIMARY) != 0)
             session?.button(down = false)

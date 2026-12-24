@@ -36,6 +36,24 @@ internal class FrameScheduler(
         if (changed) repaint()
     }
 
+    /** 输入路径不等像素锁，只有已有延时任务时才需要重排。 */
+    fun input() {
+        if (presentation.refresh == FrameRefresh.REALTIME) return
+        if (presentation.interaction.input(SystemClock.uptimeMillis())) {
+            main.post(reschedule)
+        }
+    }
+
+    private val reschedule = Runnable {
+        synchronized(frameLock) {
+            if (presentationPosted) {
+                main.removeCallbacks(presentLatest)
+                presentationPosted = false
+                schedulePresentationLocked()
+            }
+        }
+    }
+
     // 调用方持有帧锁。光标单独刷新时仍使用上次显示的画面。
     internal fun displayedFrame(source: Bitmap) = presentation.display(source)
 
@@ -63,6 +81,7 @@ internal class FrameScheduler(
     }
 
     fun resetLocked(mode: FrameRefresh = presentation.refresh) {
+        main.removeCallbacks(reschedule)
         main.removeCallbacks(presentLatest)
         presentationPosted = false
         presentation.reset(mode)

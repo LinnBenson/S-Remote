@@ -24,16 +24,7 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
     }
 
     fun duplicate(device: Computer) {
-        // 新标识隔离密码和桌面快捷方式，不继承各个屏幕上临时调过的布局。
-        edit(device.copy(
-            id = java.util.UUID.randomUUID().toString(),
-            name = device.name + " 副本",
-            keyboardFraction = null,
-            keyboardHeights = emptyMap(),
-            mouseLayouts = emptySet(),
-            keyboardModes = emptyMap(),
-            zoomByLayout = emptyMap(),
-        ))
+        edit(device.duplicateProfile())
     }
 
     var devices by mutableStateOf(store.read())
@@ -101,6 +92,7 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
         passwordDraft = ""
         val i = devices.indexOfFirst { it.id == editing.id }
         val old = devices.getOrNull(i)
+        if (old != null) editing = editing.resetResolutionsIfChanged(old)
         devices = if (i < 0) devices + editing else devices.toMutableList().also { it[i] = editing }
         store.save(devices)
         if (old != null && (old.name != editing.name || old.symbol != editing.symbol || old.tint != editing.tint)) {

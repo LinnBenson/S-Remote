@@ -32,8 +32,7 @@ internal fun SessionScreen(
     initialZoom: Float,
     adaptiveFill: AdaptiveFill,
     currentResolution: LiveResolution,
-    inner: Boolean,
-    separateScreens: Boolean,
+    layoutSpecific: Boolean,
     layout: KeyboardViewport,
     keyboardFraction: Float?,
     mouse: Boolean,
@@ -42,6 +41,8 @@ internal fun SessionScreen(
     setKeyboardMode: (KeyboardMode) -> Unit,
     initialFn: Boolean,
     keyboardSettings: KeyboardSettings,
+    remoteScale: Int?,
+    saveRemoteScale: (Int?) -> Unit,
     saveZoom: (Float) -> Unit,
     saveKeyboardFraction: (Float) -> Unit,
     saveKeyboardFn: (Boolean) -> Unit,
@@ -59,8 +60,7 @@ internal fun SessionScreen(
     val vncResizable by session.vncResizable.collectAsState()
     val fitting = resizeEnabled && adaptiveFill != AdaptiveFill.OFF
     val autoResize = resizeEnabled && (fitting || currentResolution == LiveResolution.Automatic)
-    var stableViewport by remember(layout) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var resolutionNote by remember(inner) { mutableStateOf<String?>(null) }
+    var resolutionNote by remember(layout) { mutableStateOf<String?>(null) }
     DisposableEffect(window) {
         val ctl = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         ctl?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -159,27 +159,43 @@ internal fun SessionScreen(
         // 输入焦点和桌面占位分开判断。悬浮键盘仍可输入，但不改变远端尺寸。
         val keyboardHeight = ime.insets.getBottom(density)
         val dockedIme = keyboardHeight > 0
-        val resizeH = if (separateScreens && !fitting && dockedIme && foldHeight == null)
-            viewH + keyboardHeight else viewH
-        SideEffect {
-            if ((separateScreens || fitting || !dockedIme) && viewW > 0 && resizeH > 0)
-                stableViewport = viewW to resizeH
-        }
+        // 关闭自适应时还原系统键盘占用的高度。首次在横屏打开菜单也能切回自动。
+        val resizeH = if (!fitting && dockedIme && foldHeight == null) viewH + keyboardHeight else viewH
         val source = if (state == LinkState.CONNECTED) resolution else null
-        LaunchedEffect(h, maxWidth, state, inner) {
+        var scaleUnavailable by remember(layout, remoteScale, state) { mutableStateOf(false) }
+        if (!vnc) {
+            // 倍率按布局恢复，与是否动态调整分辨率无关。
+            SideEffect { session.requestedScale = remoteScale }
+            LaunchedEffect(layout, remoteScale, visible, state, resolving) {
+                if (!visible || state != LinkState.CONNECTED || resolving) return@LaunchedEffect
+                // 同时换屏时优先由尺寸请求携带倍率。
+                delay(450)
+                repeat(3) { attempt ->
+                    if (session.applyRemoteScale()) {
+                        scaleUnavailable = false
+                        return@LaunchedEffect
+                    }
+                    if (attempt < 2) delay(500L * (attempt + 1))
+                }
+                scaleUnavailable = true
+            }
+        }
+        LaunchedEffect(viewW, resizeH, state, layout) {
+            if (state == LinkState.FAILED) session.prepareRetry(layout, viewW, resizeH)
             if (!started && state == LinkState.CLOSED && h > 0.dp && maxWidth > 0.dp) {
                 start(viewW, resizeH)
                 started = true
             }
         }
         LaunchedEffect(
-            layout, viewW, resizeH, visible, state, resizingDivider, dockedIme, autoResize, resolving, vncResizable, resizeEnabled
+            layout, viewW, resizeH, visible, state, resizingDivider, dockedIme, autoResize,
+            resolving, vncResizable, resizeEnabled, layoutSpecific, currentResolution,
         ) {
             if (
                 visible && state == LinkState.CONNECTED &&
                     !resizingDivider &&
                     (if (vnc) vncResizable && resizeEnabled && !dockedIme
-                     else separateScreens || autoResize && (fitting || !dockedIme)) &&
+                     else layoutSpecific || autoResize && (fitting || !dockedIme)) &&
                     !resolving &&
                     viewW > 0 &&
                     resizeH > 0
@@ -187,7 +203,7 @@ internal fun SessionScreen(
                 // 连接成功后，显示控制通道可能仍在协商。
                 delay(350)
                 repeat(3) { attempt ->
-                    if (session.resizeDesktop(viewW, resizeH, inner)) return@LaunchedEffect
+                    if (session.resizeDesktop(viewW, resizeH, layout)) return@LaunchedEffect
                     if (attempt < 2) delay(500L * (attempt + 1))
                 }
             }
@@ -205,21 +221,27 @@ internal fun SessionScreen(
                         }
                     },
                     update = { v ->
+                        val fit = vnc || fitting || (!showDeck && autoResize)
+                        val redraw = v.session !== session || v.showEntireAtBase != fit ||
+                            v.relativeMode != mouse || v.deckVisible != showDeck ||
+                            v.webKeyboardConnected != (client != null)
                         v.session = session
                         v.relativeMode = mouse
                         v.deckVisible = showDeck
                         v.webKeyboardConnected = client != null
                         v.keepScreenOn = keyboardSettings.keepAwake && visible && state == LinkState.CONNECTED
                         v.mouseSettings = keyboardSettings
-                        v.showEntireAtBase = vnc || fitting || (!showDeck && autoResize)
-                        v.postInvalidateOnAnimation()
+                        v.showEntireAtBase = fit
+                        if (redraw) v.refreshDesktop()
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
+                LaunchedEffect(desktop, state, resolution) { desktop?.refreshDesktop() }
                 // 远端更新只刷新桌面，悬浮菜单和键盘不需要订阅帧序号。
                 LaunchedEffect(session, desktop) {
                     val view = desktop ?: return@LaunchedEffect
-                    session.drawVersion.collect { view.postInvalidateOnAnimation() }
+                    launch { session.cursorVersion.collect { view.refreshCursor() } }
+                    session.drawVersion.collect { view.invalidate() }
                 }
                 // 桌面和触摸坐标共用完整视口，只有本地控件避让挖孔和系统栏。
                 val controlInsets = if (showDeck) {
@@ -236,7 +258,7 @@ internal fun SessionScreen(
                             source?.let { (w, h) ->
                                 Text("显示区域  $w × $h", color = androidx.compose.ui.graphics.Color.White)
                             }
-                        } else key(inner) {
+                        } else key(layout) {
                             LiveResolutionPanel(
                                 actual = source,
                                 applied = currentResolution,
@@ -248,8 +270,9 @@ internal fun SessionScreen(
                                 focusManager.clearFocus()
                                 if (systemIme) setKeyboardMode(KeyboardMode.HIDDEN)
                                 resolutionNote = null
+                                val viewport = if (viewW > 0 && resizeH > 0) viewW to resizeH else null
                                 scope.launch {
-                                    when (session.changeResolution(choice, stableViewport, inner)) {
+                                    when (session.changeResolution(choice, viewport, layout)) {
                                         LiveResizeResult.APPLIED -> {
                                             saveLiveResolution(choice)
                                             resolutionNote = "已应用"
@@ -269,15 +292,16 @@ internal fun SessionScreen(
                             selectKeyboard(if (showDeck) KeyboardMode.HIDDEN else KeyboardMode.DECK)
                         }
                         MenuItem(if (systemSelected) "收起系统键盘" else "弹出系统键盘", "keyboard_system", toggleSystemKeyboard)
+                        val lanActive = lan.running || lan.starting
+                        MenuItem(if (lanActive) "停止局域网键盘" else "运行局域网键盘", "network", lan::toggle)
+                        if (lan.error.isNotEmpty()) Text(lan.error, color = androidx.compose.ui.graphics.Color.White)
                         if (state == LinkState.CONNECTED) key(layout) {
+                            if (!vnc) RemoteScaleSlider(remoteScale, scaleUnavailable, saveRemoteScale)
                             LocalZoomSlider(zoom, preview = { desktop?.resetZoom(it) }) {
                                 zoom = it
                                 saveZoom(it)
                             }
                         }
-                        val lanActive = lan.running || lan.starting
-                        MenuItem(if (lanActive) "停止局域网键盘" else "运行局域网键盘", "network", lan::toggle)
-                        if (lan.error.isNotEmpty()) Text(lan.error, color = androidx.compose.ui.graphics.Color.White)
                     }
                     // 小窗口里菜单可能占满视口，关闭菜单后再显示远端提示。
                     if (!open && state == LinkState.CONNECTED) {

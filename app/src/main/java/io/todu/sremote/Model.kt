@@ -54,14 +54,14 @@ data class ResolutionRatio(val width: Int, val height: Int) {
 
 internal val resolutionPresets = listOf(1280 to 720, 1920 to 1080)
 
-/** 关闭独立配置时仍保留上次填写的内屏尺寸。 */
-data class InnerResolution(
-    val enabled: Boolean = false,
-    val width: Int? = null,
-    val height: Int? = null,
-    val custom: Boolean = false,
-    val ratio: ResolutionRatio? = null,
-)
+internal val remoteScaleLevels = (100..300 step 5).toList()
+
+// xrdp 等服务可从虚拟屏幕的毫米尺寸推算 DPI。以 96 DPI 为 100%，默认不覆盖。
+internal fun remoteMillimeters(pixels: Int, scale: Int?): Int {
+    if (scale == null) return 0
+    val dpi = 96 * scale
+    return ((pixels * 2540 + dpi / 2) / dpi).coerceIn(10, 10000)
+}
 
 data class Computer(
     val id: String = UUID.randomUUID().toString(),
@@ -86,6 +86,7 @@ data class Computer(
     val bitmapCache: Boolean = true,
     val effects: Boolean = false,
     val initialZoom: Float = 1f,
+    val remoteScales: Map<KeyboardViewport, Int> = emptyMap(),
     val zoomByLayout: Map<KeyboardViewport, Float> = emptyMap(),
     val symbol: ComputerSymbol = ComputerSymbol.DESKTOP,
     val tint: ComputerTint = ComputerTint.BLUE,
@@ -98,25 +99,37 @@ data class Computer(
     val frameRefresh: FrameRefresh = FrameRefresh.REALTIME,
     val keyboardFn: Boolean = false,
     val adaptiveFill: AdaptiveFill = AdaptiveFill.OFF,
-    val innerResolution: InnerResolution = InnerResolution(),
+    val layoutResolutions: Map<KeyboardViewport, LiveResolution> = emptyMap(),
 ) {
-    internal fun usesInner(layout: KeyboardViewport) = innerResolution.enabled &&
-        (layout == KeyboardViewport.LARGE_PORTRAIT || layout == KeyboardViewport.LARGE_LANDSCAPE)
-
-    internal fun forScreen(inner: Boolean): Computer {
-        val size = innerResolution
-        return if (inner && size.enabled) copy(
-            width = size.width, height = size.height, customResolution = size.custom, ratioLock = size.ratio,
-        ) else this
-    }
-
-    internal fun withInnerSize(size: Computer) = copy(
-        innerResolution = InnerResolution(true, size.width, size.height, size.customResolution, size.ratioLock)
+    /** 副本保留默认配置，独立记录各屏幕的会话设置。 */
+    internal fun duplicateProfile() = copy(
+        id = UUID.randomUUID().toString(),
+        name = "$name 副本",
+        keyboardFraction = null,
+        keyboardHeights = emptyMap(),
+        mouseLayouts = emptySet(),
+        keyboardModes = emptyMap(),
+        zoomByLayout = emptyMap(),
+        remoteScales = emptyMap(),
+        layoutResolutions = emptyMap(),
     )
 
-    internal fun updateScreen(inner: Boolean, choice: LiveResolution): Computer =
-        if (inner && innerResolution.enabled) withInnerSize(choice.update(forScreen(true)))
-        else choice.update(this)
+    internal fun resolutionFor(layout: KeyboardViewport) = layoutResolutions[layout] ?: liveSize()
+
+    /** 会话设置优先，未设置时使用电脑的默认分辨率。 */
+    internal fun forViewport(layout: KeyboardViewport): Computer =
+        layoutResolutions[layout]?.update(this) ?: this
+
+    internal fun rememberResolution(layout: KeyboardViewport, choice: LiveResolution) =
+        copy(layoutResolutions = layoutResolutions + (layout to choice))
+
+    /** 仅在保存电脑配置时比较，编辑后取消或改回原值不会清空记忆。 */
+    internal fun resetResolutionsIfChanged(previous: Computer): Computer {
+        val changed = liveSize() != previous.liveSize() || customResolution != previous.customResolution ||
+            adaptiveFill != previous.adaptiveFill ||
+            vncResize != previous.vncResize || vnc != previous.vnc
+        return if (changed) copy(layoutResolutions = emptyMap()) else this
+    }
 
     internal fun liveSize(): LiveResolution =
         if (width != null && height != null) LiveResolution.Manual(width, height, ratioLock)
@@ -138,17 +151,13 @@ data class Computer(
             return "请检查显示区域的起点、宽度和高度"
         if (vnc && !vncResize) return null
         sizeError(width, height)?.let { return it }
-        if (innerResolution.enabled) {
-            sizeError(innerResolution.width, innerResolution.height)?.let { return "内屏分辨率：$it" }
-        }
         if (colorDepth != null && colorDepth !in setOf(16, 24, 32)) return "色深无效"
         return null
     }
 
     private fun sizeError(width: Int?, height: Int?): String? {
-        // 独立配置需要在会话中动态切换，两块屏都要符合显示控制通道的尺寸限制。
         if (width != null && height != null) {
-            if (vnc || innerResolution.enabled) return manualSizeError(width, height, adaptiveFill)
+            if (vnc) return manualSizeError(width, height, adaptiveFill)
             // 普通配置沿用原有尺寸范围，固定轴由 fit 在发起请求前规范化。
             if (adaptiveFill != AdaptiveFill.OFF) {
                 val axis = if (adaptiveFill == AdaptiveFill.WIDTH) width else height
@@ -203,7 +212,7 @@ data class Computer(
         else -> "$width × $height"
     }
 
-    fun arguments(viewWidth: Int, viewHeight: Int, micAllowed: Boolean) =
+    fun arguments(viewWidth: Int, viewHeight: Int, micAllowed: Boolean, remoteScale: Int? = null) =
         buildList {
                 require(error() == null)
                 val h = host.trim().removePrefix("[").removeSuffix("]")
@@ -213,6 +222,12 @@ data class Computer(
                 // 凭据仅通过认证回调传递，不能写入启动参数。
                 val size = desktopSize(viewWidth, viewHeight)
                 add("/size:${size.first}x${size.second}")
+                if (!vnc && remoteScale != null && remoteScale in remoteScaleLevels) {
+                    add("/scale-desktop:$remoteScale")
+                    add("/scale-device:100")
+                    add("/pwidth:${remoteMillimeters(size.first, remoteScale)}")
+                    add("/pheight:${remoteMillimeters(size.second, remoteScale)}")
+                }
                 // 手动分辨率也要协商显示控制通道，以便在会话中切换分辨率。
                 add("+dynamic-resolution")
                 add("/network:${network.native}")

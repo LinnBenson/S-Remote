@@ -13,7 +13,8 @@ import kotlin.math.sqrt
 
 /** 限帧时保留上次显示的像素，避免光标刷新绕过帧率限制。 */
 internal class DesktopPresentation {
-    var refresh = FrameRefresh.REALTIME
+    val interaction = InteractionRefresh()
+    @Volatile var refresh = FrameRefresh.REALTIME
         private set
 
     private var shown: Bitmap? = null
@@ -27,6 +28,7 @@ internal class DesktopPresentation {
         Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
 
     fun reset(mode: FrameRefresh = refresh) {
+        interaction.reset()
         refresh = mode
         canvas.setBitmap(null)
         shown = null
@@ -53,7 +55,7 @@ internal class DesktopPresentation {
     }
 
     fun due(now: Long): Long? =
-        if (count == 0) null else maxOf(now, lastPresented?.plus(refresh.intervalMs) ?: now)
+        if (count == 0) null else maxOf(now, lastPresented?.plus(interaction.interval(now, refresh.intervalMs)) ?: now)
 
     fun present(source: Bitmap, now: Long): Boolean {
         if (due(now) != now) return false

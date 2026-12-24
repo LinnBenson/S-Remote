@@ -1,0 +1,70 @@
+diff --git a/client/Android/Studio/freeRDPCore/src/main/cpp/android_disp.c b/client/Android/Studio/freeRDPCore/src/main/cpp/android_disp.c
+index c76f8e5..b8b96e2 100644
+--- a/client/Android/Studio/freeRDPCore/src/main/cpp/android_disp.c
++++ b/client/Android/Studio/freeRDPCore/src/main/cpp/android_disp.c
+@@ -51,7 +51,8 @@ BOOL android_disp_uninit(androidContext* afc, DispClientContext* disp)
+ 	return TRUE;
+ }
+ 
+-BOOL android_disp_send_monitor_layout(androidContext* afc, UINT32 width, UINT32 height)
++BOOL android_disp_send_monitor_layout(androidContext* afc, UINT32 width, UINT32 height, UINT32 scale,
++                                                    UINT32 mmWidth, UINT32 mmHeight)
+ {
+ 	WINPR_ASSERT(afc);
+ 
+@@ -69,11 +70,11 @@ BOOL android_disp_send_monitor_layout(androidContext* afc, UINT32 width, UINT32
+ 	layout.Top = layout.Left = 0;
+ 	layout.Width = width;
+ 	layout.Height = height;
+-	layout.PhysicalWidth = 0;
+-	layout.PhysicalHeight = 0;
++	layout.PhysicalWidth = mmWidth;
++	layout.PhysicalHeight = mmHeight;
+ 	layout.Orientation = freerdp_settings_get_uint16(settings, FreeRDP_DesktopOrientation);
+-	layout.DesktopScaleFactor = freerdp_settings_get_uint32(settings, FreeRDP_DesktopScaleFactor);
+-	layout.DeviceScaleFactor = freerdp_settings_get_uint32(settings, FreeRDP_DeviceScaleFactor);
++	layout.DesktopScaleFactor = scale;
++	layout.DeviceScaleFactor = 100;
+ 
+ 	UINT rc = disp->SendMonitorLayout(disp, 1, &layout);
+ 	if (rc != CHANNEL_RC_OK)
+diff --git a/client/Android/Studio/freeRDPCore/src/main/cpp/android_disp.h b/client/Android/Studio/freeRDPCore/src/main/cpp/android_disp.h
+index c58d363..6e3e888 100644
+--- a/client/Android/Studio/freeRDPCore/src/main/cpp/android_disp.h
++++ b/client/Android/Studio/freeRDPCore/src/main/cpp/android_disp.h
+@@ -28,6 +28,7 @@
+ FREERDP_LOCAL BOOL android_disp_init(androidContext* afc, DispClientContext* disp);
+ FREERDP_LOCAL BOOL android_disp_uninit(androidContext* afc, DispClientContext* disp);
+ FREERDP_LOCAL BOOL android_disp_send_monitor_layout(androidContext* afc, UINT32 width,
+-                                                    UINT32 height);
++                                                    UINT32 height, UINT32 scale,
++                                                    UINT32 mmWidth, UINT32 mmHeight);
+ 
+ #endif /* FREERDP_CLIENT_ANDROID_DISP_H */
+diff --git a/client/Android/Studio/freeRDPCore/src/main/cpp/android_freerdp.c b/client/Android/Studio/freeRDPCore/src/main/cpp/android_freerdp.c
+index 9b22b31..d07909b 100644
+--- a/client/Android/Studio/freeRDPCore/src/main/cpp/android_freerdp.c
++++ b/client/Android/Studio/freeRDPCore/src/main/cpp/android_freerdp.c
+@@ -1298,17 +1298,19 @@ Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1clipboard_1image
+ 
+ JNIEXPORT jboolean JNICALL
+ Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1monitor_1layout(
+-    JNIEnv* env, jclass cls, jlong instance, jint width, jint height)
++    JNIEnv* env, jclass cls, jlong instance, jint width, jint height, jint scale,
++    jint mmWidth, jint mmHeight)
+ {
+ 	WINPR_UNUSED(env);
+ 	WINPR_UNUSED(cls);
+ 	freerdp* inst = (freerdp*)instance;
+ 
+-	if (!inst || !inst->context)
++	if (!inst || !inst->context || scale < 100 || scale > 500)
+ 		return JNI_FALSE;
+ 
+ 	androidContext* afc = (androidContext*)inst->context;
+-	return android_disp_send_monitor_layout(afc, (UINT32)width, (UINT32)height) ? JNI_TRUE
++	return android_disp_send_monitor_layout(afc, (UINT32)width, (UINT32)height, (UINT32)scale,
++                                        (UINT32)mmWidth, (UINT32)mmHeight) ? JNI_TRUE
+ 	                                                                            : JNI_FALSE;
+ }
+ 
