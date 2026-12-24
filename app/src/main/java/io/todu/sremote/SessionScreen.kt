@@ -93,11 +93,20 @@ internal fun SessionScreen(
     var typing by remember(session, inputEpoch, state) { mutableStateOf(false) }
     val lan = session.lan
     val client = lan.peer
-    if (client != null && visible && state == LinkState.CONNECTED && !typing && voice.stage == VoiceStage.IDLE) {
+    if (client != null && visible && state == LinkState.CONNECTED && !typing) {
+        // 手机显示录音浮条时仍要接收网页的松手和取消。
+        val beginVoice by rememberUpdatedState(startVoice)
         DisposableEffect(client, inputEpoch, keyboardSettings, layout) {
-            val deck = LanDeck(session, client, keyboardSettings, inputEpoch, fn, vnc, toggleMenu)
+            val remoteVoice = LanVoice(voice) {
+                open = false
+                beginVoice()
+            }
+            val deck = LanDeck(session, client, keyboardSettings, inputEpoch, fn, vnc, remoteVoice, toggleMenu)
             lan.attach(client, deck)
             onDispose { if (lan.deck === deck) lan.detach() }
+        }
+        LaunchedEffect(client, inputEpoch, keyboardSettings, layout, voice.stage, voice.autoProcessing) {
+            lan.deck?.syncVoice()
         }
         val caps by session.capsLocked.collectAsState()
         LaunchedEffect(client, caps) { client.offer("caps " + if (caps) "1" else "0") }

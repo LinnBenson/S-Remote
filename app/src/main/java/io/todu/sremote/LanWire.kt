@@ -8,7 +8,8 @@ import java.util.Base64
 /** 只提供内置页面与同源 WebSocket。限制首部、帧长和协议种类，不解析文件路径。 */
 internal class LanWire(socket: Socket) {
     private val secure = socket is javax.net.ssl.SSLSocket
-    private val input = socket.getInputStream().buffered()
+    private val input = DataInputStream(socket.getInputStream().buffered())
+    private val mask = ByteArray(4)
     private val output = socket.getOutputStream().buffered()
     private var remaining = 12288
 
@@ -82,8 +83,14 @@ internal class LanWire(socket: Socket) {
         require(head in 128..254)
         val n = if (head == 254) byte() * 256 + byte() else head and 127
         require(n <= limit && (first < 136 || n <= 125))
-        val mask = IntArray(4) { byte() }
-        return (first and 15) to ByteArray(n) { (byte() xor mask[it and 3]).toByte() }
+        // 每个连接只有一个读取协程。按帧读满再解掩码，避免逐字节访问缓冲流。
+        input.readFully(mask)
+        val payload = ByteArray(n)
+        input.readFully(payload)
+        for (i in payload.indices) {
+            payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+        }
+        return (first and 15) to payload
     }
 
     @Synchronized

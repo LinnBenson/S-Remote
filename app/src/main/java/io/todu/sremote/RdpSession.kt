@@ -838,6 +838,34 @@ class RdpSession(app: Application) :
         if (!keys.chord(modifiers, code)) notifyInput(keyboardSendError)
     }
 
+    /** RDP 使用 Windows 快捷键，VNC 沿用键盘的 Mac 映射。 */
+    internal fun padAction(action: PadAction, epoch: Long) {
+        if (!active() || !clipboardForeground || epoch != _inputEpoch.value || !keys.idle) return
+        val mac = vnc != null
+        val command = VirtualKey.WIN.code
+        val alt = VirtualKey.ALT.code
+        when (action) {
+            PadAction.PREVIOUS -> shortcut(listOf(if (mac) command else alt), VirtualKey.TAB.code, epoch)
+            PadAction.DESKTOP -> shortcut(listOf(command), if (mac) 0x72 else 'D'.code, epoch)
+            PadAction.CLOSE -> shortcut(listOf(if (mac) command else alt), if (mac) 'Q'.code else 0x73, epoch)
+            PadAction.ZOOM_IN, PadAction.ZOOM_OUT -> {
+                val expand = action == PadAction.ZOOM_IN
+                if (mac) {
+                    shortcut(listOf(command), if (expand) 0xBB else 0xBD, epoch)
+                } else {
+                    // 每个滚轮刻度单独释放 Ctrl，触摸中断或网页断开不会卡键。
+                    val ctrl = VirtualKey.CTRL.code
+                    if (!keys.event(ctrl, true, fromDeck = true)) return
+                    try {
+                        scrollDeck(if (expand) DeckScroll.UP else DeckScroll.DOWN)
+                    } finally {
+                        keys.event(ctrl, false, fromDeck = true)
+                    }
+                }
+            }
+        }
+    }
+
     internal fun acceptsWeb(epoch: Long) = active() && clipboardForeground && epoch == _inputEpoch.value
 
     internal fun webKey(code: Int, down: Boolean) =

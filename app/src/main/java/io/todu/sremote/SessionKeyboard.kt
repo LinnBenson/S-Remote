@@ -58,6 +58,7 @@ internal fun SessionKeyboard(
 
                 override fun toggleMenu() = onMenuToggle()
             },
+            { session.padAction(it, epoch) },
             keyboardSettings,
             menuOpen,
             capsLocked,

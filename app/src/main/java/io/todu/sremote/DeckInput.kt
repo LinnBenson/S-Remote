@@ -35,6 +35,7 @@ internal class DeckInput(
     private val holdMs: Long = 500,
     private val instant: Boolean = false,
     private val separatePad: Boolean = false,
+    padAction: ((PadAction) -> Unit)? = null,
 ) {
     interface Output {
         fun key(vk: Int, down: Boolean)
@@ -70,6 +71,9 @@ internal class DeckInput(
         KEYS,
         MOVE,
         SCROLL,
+        PINCH,
+        SWIPE,
+        IGNORE,
         DRAG,
         LONG_PRESS,
         REPEAT,
@@ -118,10 +122,12 @@ internal class DeckInput(
     private var holdAt: Long? = null
     private var dragOwner: Long? = null
     private var dragRight = false
+    private val pad = padAction?.let { PadGesture(slop, it) }
     private var wheel = 0f
     private var scrollAxis: Axis? = null
     private var lastCenter: Center? = null
     private var scrollAnchor: Center? = null
+    private var waitingForPair = false
     private var scrollPair: Pair<Long, Long>? = null
 
     /** 系统已结束整组触摸时，丢失抬起事件的触点不能带到下一轮。
@@ -176,9 +182,19 @@ internal class DeckInput(
             flushArmed()
             holdAt = null
         }
-        val mods = active.values.filter { it.key?.action == DeckAction.MODIFIER && !it.moved }
+        val mods = if (active.isEmpty()) emptyList() else
+            active.values.filter { it.key?.action == DeckAction.MODIFIER && !it.moved }
         val f = Finger(p, key, now, mods, zoneRight, feedbackOnDown)
         active[p.id] = f
+        // 连续打字最常见的是独立键帽。沿用 tap 处理锁定的修饰键和连发计时，
+        // 不为无组合的单键创建临时修饰键列表。
+        if (separatePad && active.size == 1 && key?.action == DeckAction.KEY) {
+            cycle.add(f)
+            tap(key, feedback = !feedbackOnDown)
+            f.used = true
+            updateHighlight()
+            return
+        }
         if (key?.action == DeckAction.MODIFIER && (mode == Mode.CANDIDATE || mode == Mode.KEYS)) {
             // 后按下的修饰键也要应用到仍在按住且尚未发送的按键。
             active.values
@@ -212,6 +228,13 @@ internal class DeckInput(
         }
         // 网页键帽不参与鼠标手势。按落指顺序提交，避免快速交替输入时后按先松导致乱序。
         if (separatePad && key?.action == DeckAction.KEY) commitKey(f)
+        if (pad != null && cycle.all { it.key?.action == DeckAction.PAD }) {
+            // 只接受同一轮落下的三指。已锁定滚动或缩放时，第三指只终止当前手势。
+            if (active.size >= 3 && mode != Mode.DRAG && mode != Mode.LONG_PRESS) {
+                mode = if (cycle.size == 3 && mode == Mode.CANDIDATE &&
+                    now - cycle.first().downAt <= 200L) Mode.SWIPE else Mode.IGNORE
+            } else if (mode == Mode.PINCH && cycle.size > 2) mode = Mode.IGNORE
+        }
         if (active.size == 2) setScrollBaseline()
         updateHighlight()
     }
@@ -219,6 +242,8 @@ internal class DeckInput(
     fun motion(points: List<Point>) {
         if (separatePad && cycle.firstOrNull()?.key?.action != DeckAction.PAD) return
         if (mode == Mode.KEYS || mode == Mode.LONG_PRESS) return
+        // 第一指离开时三指共同滑动已结束，余下两指的位移不能补成关闭手势。
+        if (mode == Mode.IGNORE || mode == Mode.SWIPE && active.size < 3) return
         val previousMode = mode
         for (finger in active.values) finger.previous = finger.last
         points.forEach { p ->
@@ -235,6 +260,7 @@ internal class DeckInput(
             if (hypot(p.x - f.start.x, p.y - f.start.y) > movementSlop) f.moved = true
         }
         val first = active.values.firstOrNull() ?: return
+        if (mode == Mode.SWIPE) return
         if (mode == Mode.REPEAT) {
             if (first.moved) {
                 holdAt = null
@@ -248,7 +274,7 @@ internal class DeckInput(
             val moving = active.values.firstOrNull { it.start.id != dragOwner } ?: first
             move(moving.last.x - moving.previous.x, moving.last.y - moving.previous.y)
         } else if (active.size >= 2) {
-            handleTwoFingerScroll()
+            handleTwoFingerMotion(points.size)
         } else if (mode == Mode.CANDIDATE && cycle.size == 1 && first.moved) {
             holdAt = null
             if (armed != null || first.zoneRight != null) {
@@ -271,6 +297,8 @@ internal class DeckInput(
         val b = fingers.next().last
         val center = Center((a.x + b.x) / 2f, (a.y + b.y) / 2f)
         if (scrollPair?.first != a.id || scrollPair?.second != b.id) {
+            waitingForPair = separatePad
+            pad?.begin(a, b)
             scrollPair = a.id to b.id
             scrollAnchor = center
             lastCenter = null
@@ -279,13 +307,35 @@ internal class DeckInput(
         return center
     }
 
-    private fun handleTwoFingerScroll() {
+    private fun handleTwoFingerMotion(updated: Int) {
         val center = setScrollBaseline() ?: return
         val anchor = scrollAnchor ?: center
         val before = lastCenter ?: anchor
         val x = center.x - anchor.x
         val y = center.y - anchor.y
         val travel = maxOf(abs(x), abs(y))
+        if (pad != null && scrollAxis == null && cycle.size == 2 &&
+            cycle.all { it.key?.action == DeckAction.PAD }) {
+            val a = cycle[0]
+            val b = cycle[1]
+            // 网页按指上报。首次只有一指移动时先等下一包，避免把快速平移当成缩放。
+            if (waitingForPair && (a.moved || b.moved)) {
+                waitingForPair = false
+                if (updated == 1 && a.moved != b.moved) {
+                    mode = Mode.SCROLL
+                    return
+                }
+            }
+            if (pad.pinch(a.last, b.last, travel, mode == Mode.PINCH)) {
+                mode = Mode.PINCH
+                return
+            }
+            // 一指比另一指先越过阈值时，中心位移不足以确定滚动方向。
+            if ((!a.moved || !b.moved) && travel < slop) {
+                if (a.moved || b.moved) mode = Mode.SCROLL
+                return
+            }
+        }
         // 即使位移不足一个滚轮刻度，也不能把滚动判成右键。
         if (travel >= wheelStep || active.values.any { it.moved }) mode = Mode.SCROLL
         if (mode == Mode.SCROLL && scrollAxis == null && travel >= minOf(wheelStep, slop)) {
@@ -303,6 +353,10 @@ internal class DeckInput(
     fun up(id: Long, now: Long) {
         val f = active.remove(id) ?: return
         f.upAt = now
+        if (mode == Mode.SWIPE && active.isEmpty() && cycle.size == 3 &&
+            now - cycle.first().downAt <= 1000L && cycle.all { (it.upAt ?: return@all false) >= now - 200L }) {
+            pad?.swipe(cycle.map { it.start }, cycle.map { it.last })
+        }
         holdAt = null
         if (mode == Mode.DRAG && id == dragOwner) {
             releaseDrag()

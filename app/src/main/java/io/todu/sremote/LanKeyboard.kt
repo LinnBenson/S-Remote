@@ -58,7 +58,7 @@ internal class LanKeyboard(private val context: Context, private val scope: Coro
     fun detach() {
         sending?.cancel()
         sending = null
-        deck?.cancel()
+        deck?.detach()
         deck = null
         peer?.offer("idle")
     }

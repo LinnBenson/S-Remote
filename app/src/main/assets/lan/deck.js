@@ -15,16 +15,13 @@ document.addEventListener('keydown', e => {
 const el = id => document.getElementById(id)
 const deck = el('deck'), login = el('login'), editor = el('editor')
 const statusText = text => { el('status').textContent = text }
+let voicePress = null, voiceState = 'idle'
 const contacts = new Map(), moves = new Map()
 let socket, ticket, retry, beat, moveTimer, generation = 0, caps = false, size = ''
 let keys = [], ready = false, retries = 0, lastReply = 0
 // 路径与应用内的键帽图标一致，按当前字号缩放。
 const icons = {
-  "deck_mic": [
-    "24",
-    "1.7",
-    "M5,8.5V5H19V8.5M12,5V19M8.5,19H15.5"
-  ],
+  "deck_mic": ["17","1.1","M8.5 1.41667C9.67361 1.41667 10.625 2.36806 10.625 3.54167V7.79167C10.625 8.96527 9.67361 9.91667 8.5 9.91667C7.32639 9.91667 6.375 8.96527 6.375 7.79167V3.54167C6.375 2.36806 7.32639 1.41667 8.5 1.41667Z M3.54167 7.08333V8.5C3.54167 9.81503 4.06406 11.0762 4.99393 12.0061C5.9238 12.9359 7.18497 13.4583 8.5 13.4583M8.5 13.4583C9.81503 13.4583 11.0762 12.9359 12.0061 12.0061C12.9359 11.0762 13.4583 9.81503 13.4583 8.5V7.08333M8.5 13.4583V15.5833"],
   "delete": [
     "24",
     "1.6",
@@ -86,7 +83,7 @@ function packet(kind, length = 0) {
 }
 function send(data) {
   if (!generation || socket?.readyState !== WebSocket.OPEN) return
-  // 避免断网后积压一串过期按键。文字提交可能是一整段，单独放行空队列。
+  // 避免断网后积压一串过期按键。
   if (socket.bufferedAmount > 2048) {
     ready = false
     return socket.close()
@@ -262,6 +259,7 @@ window.addEventListener('pagehide',finishSplit)
 divider.oninput = () => { arrange(+divider.value); rememberSplit() }
 
 function reset() {
+  endVoicePress()
   cancelDrawer()
   finishSplit()
   clearTimeout(moveTimer)
@@ -279,6 +277,8 @@ function pendingText(active) {
   el('send').textContent = active ? '输入中…' : '输入到电脑'
 }
 function pause() {
+  voiceState = 'idle'
+  el('typeText').hidden = true
   pendingText(false)
   reset()
   generation = 0
@@ -311,6 +311,32 @@ function resize() {
 }
 new ResizeObserver(resize).observe(deck)
 
+// Fn 只替换顶行文字和颜色，保留按键节点、触点和分区拖动状态。
+function setLegend(key,label,shift,icon) {
+  key.setAttribute('aria-label',label || '触控板')
+  const width = key.bounds[2] - key.bounds[0]
+  key.maxFont = Math.min(icon ? 25 : 22, width * 1.5 / Math.max(2,icon ? 0 : label.length))
+  key.scale = shift ? .39 : .56
+  key.textContent = ''
+  if (shift) {
+    const hint = document.createElement('small')
+    hint.textContent = shift
+    key.append(hint)
+  }
+  key.append(icon ? drawIcon(icon) : label)
+}
+
+function setLayer([numbers,row]) {
+  if (!ready) return
+  row.forEach(([label,shift,face],i) => {
+    const key = keys[i]
+    setLegend(key,label,shift,'')
+    key.style.background = face
+    key.style.fontSize = Math.min(key.maxFont,(key.bounds[3]-key.bounds[1])*key.scale) + 'px'
+  })
+  keys.find(k=>k.getAttribute('aria-label')==='Fn')?.classList.toggle('dot',!numbers)
+}
+
 function render(layout) {
   if (size !== layout.w + '/' + layout.h) return
   for (const name of ['base','ink','hint','accent','on'])
@@ -320,33 +346,27 @@ function render(layout) {
     key.className = 'key'
     key.dataset.side = side
     key.dataset.icon = icon
-    key.setAttribute('aria-label',label || '触控板')
-    const text = icon ? '' : label
-    key.maxFont = Math.min(icon ? 25 : 22, w * 1.5 / Math.max(2,text.length))
-    key.scale = shift ? .39 : .56
+    key.bounds = [x,y,x+w,y+h]
     if (!label && !side) key.classList.add('surface')
     Object.assign(key.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px',
       background:face})
     if (side) {
+      key.setAttribute('aria-label',label)
+      key.maxFont = Math.min(22,w*.75)
+      key.scale = .56
       const mouse = document.createElement('i')
       mouse.className = side === 'true' ? 'mouse right' : 'mouse'
       key.append(mouse)
-    } else {
-      if (shift) {
-        const hint = document.createElement('small')
-        hint.textContent = shift
-        key.append(hint)
-      }
-      key.append(icon ? drawIcon(icon) : text)
-    }
+    } else setLegend(key,label,shift,icon)
     key.classList.toggle('dot', (label === 'Fn' && !layout.numbers) || (icon === 'capslock' && caps))
-    key.bounds = [x,y,x+w,y+h]
     return key
   })
   setupSplit(layout)
   tray.replaceChildren(...keys.filter(key => key.row === 5))
   deck.replaceChildren(...keys.filter(key => key.row !== 5),tray,divider,cover)
   ready = true
+  el('typeText').hidden = false
+  showVoice(voiceState)
 }
 
 function receive(message) {
@@ -365,6 +385,10 @@ function receive(message) {
         else if (socket.readyState === WebSocket.OPEN) socket.send(new ArrayBuffer(0))
       },2000)
       break
+    case 'voice':
+      // 按住状态只在手指仍在屏幕上时有效，迟到的回执不能重新拦截普通键。
+      if (value !== 'recording' || voicePress) showVoice(value)
+      break
     case 'sent':
       pendingText(false)
       el('message').value = ''
@@ -382,6 +406,7 @@ function receive(message) {
       statusText('已连接')
       resize()
       break
+    case 'layer': setLayer(JSON.parse(value)); break
     case 'layout': render(JSON.parse(value)); break
     case 'caps':
       caps = value === '1'
@@ -490,6 +515,13 @@ install.onclick = async () => {
 el('home-close').onclick = () => el('home').close()
 updateWindowActions()
 el('expand').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
+el('typeText').onclick = () => {
+  if (!ready || voicePress || voiceState !== 'idle' || contacts.size) return
+  reset()
+  el('failure').textContent = ''
+  editor.showModal()
+  el('message').focus()
+}
 editor.oncancel = e => { if (el('send').disabled) e.preventDefault() }
 el('cancel').onclick = () => editor.close()
 editor.onclose = resize
@@ -505,6 +537,13 @@ el('send').onclick = () => {
 }
 
 // 按下和抬起立即发送，短时间内的连续移动只保留每个手指的最后位置。
+function keyContact(kind,id,index) {
+  const data = packet(kind,kind === 1 ? 6 : 4)
+  if (kind === 1) data.setInt16(5,index)
+  data.setInt32(data.byteLength-4,id)
+  send(data)
+}
+
 function points(kind,list,index = -1) {
   const extra = kind === 1 ? 2 : 0
   const data = packet(kind,list.length*12 + extra)
@@ -526,6 +565,14 @@ function flush() {
   }
   moves.clear()
 }
+// 发送队列繁忙时只保留每个触点的最新绝对位置，按下和抬起仍立即刷新。
+function flushMotion() {
+  if (socket?.bufferedAmount > 512 && moves.size) {
+    moveTimer = setTimeout(flushMotion,16)
+    return
+  }
+  flush()
+}
 function point(e) {
   const rect = deck.getBoundingClientRect()
   return {id:e.pointerId,x:e.clientX-rect.left,y:e.clientY-rect.top}
@@ -536,7 +583,62 @@ document.addEventListener('selectstart', e => {
 })
 deck.oncontextmenu = e => e.preventDefault()
 let holding
+// 只传按键状态，录音和权限申请均在运行 S Remote 的手机上完成。
+function voiceEvent(action) {
+  const data = packet(7,1)
+  data.setUint8(5,action)
+  send(data)
+}
+
+function showVoice(state) {
+  voiceState = state
+  const key = deck.querySelector('[data-icon="deck_mic"]')
+  key?.classList.toggle('processing',state === 'processing')
+  const listening = state === 'listening'
+  key?.classList.toggle('listening',listening)
+  key?.setAttribute('aria-label',listening ? '结束录音并输入' : '语音输入')
+  key?.setAttribute('aria-disabled',String(state === 'panel' || state === 'processing'))
+  el('typeText').disabled = state !== 'idle'
+  const hint = voicePress?.sliding ? '移回继续录音' : '正在录音 · 上滑取消'
+  statusText(({recording:hint,listening:'正在录音 · 再点结束',panel:'请在手机上操作',processing:'正在识别…'})[state] || '已连接')
+}
+
+function beginVoice(e,key) {
+  if (voiceState === 'processing' || contacts.size) return
+  deck.setPointerCapture(e.pointerId)
+  window.playKeySound?.()
+  key.classList.add('press')
+  const press = voicePress = {
+    id:e.pointerId,key,y:e.clientY,at:e.timeStamp,sliding:false,stopping:voiceState !== 'idle'
+  }
+  voiceEvent(press.stopping ? 6 : 0)
+  press.timer = setTimeout(() => {
+    press.held = true
+    voiceEvent(1)
+  },250)
+  holding = setInterval(() => send(packet(6)),450)
+}
+
+function moveVoice(e) {
+  if (voicePress?.id !== e.pointerId) return
+  const sliding = voicePress.y - e.clientY >= 48
+  if (sliding === voicePress.sliding) return
+  voicePress.sliding = sliding
+  voiceEvent(sliding ? 2 : 3)
+  showVoice(voiceState)
+}
+
+function endVoicePress() {
+  if (!voicePress) return
+  clearTimeout(voicePress.timer)
+  clearInterval(holding)
+  voicePress.key.classList.remove('press')
+  voicePress = null
+}
+
 deck.onpointerdown = e => {
+  if (voicePress) return reset()
+  if (voiceState === 'panel') return
   if (e.target === cover || drawerDrag || slide || !ready || splitDrag || contacts.size >= 10) return
   e.preventDefault()
   const p = point(e)
@@ -547,13 +649,10 @@ deck.onpointerdown = e => {
   const first = contacts.values().next().value
   if (first && (first.row === 5) !== (key.row === 5)) return
   if (key.dataset.icon === 'deck_mic') {
-    window.playKeySound?.()
-    reset()
-    el('failure').textContent = ''
-    editor.showModal()
-    el('message').focus()
+    beginVoice(e,key)
     return
   }
+  if (voiceState === 'listening' || voiceState === 'recording') return
   deck.setPointerCapture(p.id)
   if (!contacts.size) {
     lastMove = -Infinity
@@ -561,30 +660,49 @@ deck.onpointerdown = e => {
   }
   contacts.set(p.id,key)
   key?.classList.add('press')
-  points(1,[p],keys.indexOf(key))
+  if (key.row === 5) points(1,[p],keys.indexOf(key))
+  else keyContact(1,p.id,keys.indexOf(key))
   if (key.row !== 5 || key.dataset.side) window.playKeySound?.()
 }
 deck.onpointermove = e => {
+  if (voicePress) return moveVoice(e)
   if (contacts.get(e.pointerId)?.row !== 5) return
   moves.set(e.pointerId,point(e))
-  // 首次移动直接发送，高频移动每 8 毫秒合并一次，不依赖屏幕刷新率。
+  // 多指移动按触点合并，避免平行滑动时先到的一指被识别为捏合。
   const wait = 8 - (performance.now() - lastMove)
-  if (wait <= 0) flush()
-  else if (!moveTimer) moveTimer = setTimeout(flush,wait)
+  if (contacts.size > 1 && wait <= 0) {
+    if (!moveTimer) moveTimer = setTimeout(flushMotion, 8)
+  } else if (wait <= 0 && !moveTimer) flushMotion()
+  else if (!moveTimer) moveTimer = setTimeout(flushMotion,wait)
 }
 deck.onpointerup = e => {
-  if (!contacts.has(e.pointerId)) return
-  const p = point(e)
-  const last = moves.get(p.id)
-  if (last && last.x === p.x && last.y === p.y) moves.delete(p.id)
-  flush()
-  contacts.get(e.pointerId)?.classList.remove('press')
+  if (voicePress?.id === e.pointerId) {
+    moveVoice(e)
+    if (voicePress.sliding) return reset()
+    const held = voicePress.held || e.timeStamp - voicePress.at >= 250
+    const submitting = voicePress.stopping || held
+    voiceEvent(held ? 5 : 4)
+    endVoicePress()
+    // WebSocket 按序送达，后续按键一定排在松手之后，不必等手机往返一次。
+    if (submitting && (voiceState === 'recording' || voiceState === 'listening')) showVoice('processing')
+    return
+  }
+  const key = contacts.get(e.pointerId)
+  if (!key) return
+  key.classList.remove('press')
   contacts.delete(e.pointerId)
   if (!contacts.size) clearInterval(holding)
+  if (key.row !== 5) return keyContact(3,e.pointerId)
+  const p = point(e)
+  // 抬手前把同批触点一起送出，避免最后一段平移被拆成两次指距变化。
+  if (moves.size > 1 || (moves.size && !moves.has(p.id))) moves.set(p.id,p)
+  else moves.delete(p.id)
+  flush()
   points(3,[p])
 }
-deck.onpointercancel = e => { if (contacts.has(e.pointerId)) reset() }
-deck.onlostpointercapture = e => { if (contacts.has(e.pointerId)) reset() }
+deck.onpointercancel = deck.onlostpointercapture = e => {
+  if (voicePress?.id === e.pointerId || contacts.has(e.pointerId)) reset()
+}
 
 window.addEventListener('blur',reset)
 document.addEventListener('visibilitychange',() => {

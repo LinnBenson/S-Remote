@@ -52,6 +52,9 @@ internal class VoiceInput(
     private var job: Job? = null
     private var delivery: Job? = null
     private var stream: VoiceStream? = null
+    // 网页松手可能晚于手机取消或重录，只允许它结束自己启动的那次录音。
+    var recordingId = 0L
+        private set
     // 长按松手后面板已收起，两个语音键仍需显示识别进度。
     var autoProcessing by mutableStateOf(false)
         private set
@@ -76,7 +79,7 @@ internal class VoiceInput(
     }
 
     fun start() {
-        if (autoProcessing || delivery?.isActive == true) {
+        if (autoProcessing) {
             notify("上一段语音正在输入")
             return
         }
@@ -85,6 +88,7 @@ internal class VoiceInput(
         batch = batchMode
         seconds = 0
         levels = FloatArray(48)
+        recordingId++
         stage = VoiceStage.CAPTURE
         val recording = VoiceStream(vnc())
         stream = recording
@@ -172,9 +176,17 @@ internal class VoiceInput(
     private fun deliver() {
         val value = transcript
         transcript = ""
-        autoProcessing = false
+        // 不支持 Unicode 的远端还要等待剪贴板就绪，粘贴结束前不能提前开放录音。
+        autoProcessing = true
         stage = VoiceStage.IDLE
-        delivery = scope.launch { send(value)?.let(notify) }
+        delivery = scope.launch {
+            try {
+                send(value)?.let(notify)
+            } finally {
+                // 取消时由 cancel 重置，旧任务不能清除新录音的状态。
+                if (isActive) autoProcessing = false
+            }
+        }
     }
 }
 

@@ -61,6 +61,7 @@ internal fun RemoteDeck(
     active: Boolean,
     modifier: Modifier,
     output: DeckInput.Output,
+    padAction: (PadAction) -> Unit,
     settings: KeyboardSettings = KeyboardSettings(),
     menuOpen: Boolean = false,
     capsLocked: Boolean = false,
@@ -70,6 +71,7 @@ internal fun RemoteDeck(
 ) {
     val beginVoice by rememberUpdatedState(startVoice)
     val haptics by rememberUpdatedState(settings.haptics)
+    val currentPadAction by rememberUpdatedState(padAction)
     val currentOutput by rememberUpdatedState(output)
     val rows = remember(fn, vnc) {
         val base = DeckLayout.rows(fn)
@@ -148,6 +150,7 @@ internal fun RemoteDeck(
                 },
                 hold,
                 instant = settings.instant,
+                padAction = { currentPadAction(it) },
             )
         }
 

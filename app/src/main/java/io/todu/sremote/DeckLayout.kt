@@ -93,7 +93,9 @@ internal object DeckLayout {
         listOf(key("Esc", 1.25f, 0x1B)) +
             Keyboard.numbers.map { key(it.label, 13.75f / 12, it.vk, it.shift) }
 
-    fun rows(fn: Boolean) = listOf(if (fn) numberRow else functionRow) + lowerRows
+    fun topRow(fn: Boolean) = if (fn) numberRow else functionRow
+
+    fun rows(fn: Boolean) = listOf(topRow(fn)) + lowerRows
 
     data class Cell(
         val key: DeckKey,

@@ -75,3 +75,11 @@ input[type=password],textarea {-webkit-user-select:text; user-select:text; -webk
 #cover::before {content:""; position:absolute; top:-10px; left:50%; transform:translateX(-50%);
   width:76px; height:20px}
 #deck[data-front=pad] #cover::before {top:calc(100% - 10px)}
+
+#typeText {color:var(--hint); min-width:32px; font:600 18px Georgia,serif}
+.key.listening svg,.key.processing svg {display:none}
+.key.listening::after {content:""; width:.72em; height:.72em; border-radius:.14em; background:#df3548;
+  box-shadow:0 0 0 1px #ffffffbb}
+.key.processing::after {content:""; width:.85em; height:.85em; border:2px solid currentColor;
+  border-right-color:transparent; border-radius:50%; animation:recognizing .8s linear infinite}
+@keyframes recognizing {to {transform:rotate(360deg)}}
