@@ -445,7 +445,50 @@ el('leave').onclick = () => {
   el('leave').hidden = true
   statusText('已断开')
 }
-el('expand').hidden = !document.fullscreenEnabled
+// 主屏幕独立窗口不再请求网页全屏，避免 Safari 在连续触摸时弹出全屏警告。
+const standalone = matchMedia('(display-mode: standalone)')
+const install = el('install')
+const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+let installPrompt
+let installed = false
+function updateWindowActions() {
+  const appWindow = standalone.matches || navigator.standalone === true
+  el('expand').hidden = appWindow || !document.fullscreenEnabled
+  install.hidden = appWindow || installed || !!document.fullscreenElement ||
+    !(appleMobile || /Android/.test(navigator.userAgent) || installPrompt)
+}
+standalone.addEventListener('change',updateWindowActions)
+document.addEventListener('fullscreenchange',updateWindowActions)
+window.addEventListener('beforeinstallprompt', e => {
+  if (!/Android/.test(navigator.userAgent)) return
+  e.preventDefault()
+  installPrompt = e
+  updateWindowActions()
+})
+window.addEventListener('appinstalled', () => {
+  installed = true
+  installPrompt = null
+  updateWindowActions()
+})
+install.onclick = async () => {
+  if (contacts.size || drawerDrag || splitDrag) return
+  // 系统安装提示只能使用一次。自签名站点可能只提供浏览器菜单入口。
+  if (installPrompt) {
+    const prompt = installPrompt
+    installPrompt = null
+    try {
+      await prompt.prompt()
+      return
+    } catch {}
+  }
+  el('home-steps').textContent = appleMobile
+    ? '在 Safari 中轻点「分享」→「添加到主屏幕」。如有「作为 Web App 打开」，请开启后再添加。'
+    : '在 Chrome 菜单中选择「添加到主屏幕」，再选择安装或创建快捷方式。'
+  el('home').showModal()
+}
+el('home-close').onclick = () => el('home').close()
+updateWindowActions()
 el('expand').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
 editor.oncancel = e => { if (el('send').disabled) e.preventDefault() }
 el('cancel').onclick = () => editor.close()

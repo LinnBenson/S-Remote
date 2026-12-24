@@ -52,7 +52,9 @@ internal class VoiceInput(
     private var job: Job? = null
     private var delivery: Job? = null
     private var stream: VoiceStream? = null
-    private var confirmed = false
+    // 长按松手后面板已收起，两个语音键仍需显示识别进度。
+    var autoProcessing by mutableStateOf(false)
+        private set
 
     fun cancel() {
         job?.cancel()
@@ -63,7 +65,7 @@ internal class VoiceInput(
         editing = false
         held = false
         sliding = false
-        confirmed = false
+        autoProcessing = false
         stage = VoiceStage.IDLE
     }
 
@@ -74,7 +76,7 @@ internal class VoiceInput(
     }
 
     fun start() {
-        if (confirmed || delivery?.isActive == true) {
+        if (autoProcessing || delivery?.isActive == true) {
             notify("上一段语音正在输入")
             return
         }
@@ -121,12 +123,12 @@ internal class VoiceInput(
                     message = "正在整理…"
                     var warning = ""
                     transcript = tidyOrOriginal(transcript, { recording.tidy(key, it) }) {
-                        if (confirmed) notify("整理失败，已使用原文")
+                        if (autoProcessing) notify("整理失败，已使用原文")
                         else warning = "整理失败，已保留原文"
                     }
                     message = warning
                 }
-                if (confirmed) deliver() else stage = VoiceStage.REVIEW
+                if (autoProcessing) deliver() else stage = VoiceStage.REVIEW
             } catch (_: TimeoutCancellationException) {
                 ensureActive()
                 failed("识别超时")
@@ -143,8 +145,8 @@ internal class VoiceInput(
 
     private fun failed(reason: String) {
         stream = null
-        if (confirmed) {
-            confirmed = false
+        if (autoProcessing) {
+            autoProcessing = false
             transcript = ""
             notify(reason)
             return
@@ -156,7 +158,7 @@ internal class VoiceInput(
     fun finish(auto: Boolean = !options.confirm) {
         if (stage != VoiceStage.CAPTURE) return
         if (sliding) return cancel()
-        confirmed = auto
+        autoProcessing = auto
         stage = if (auto) VoiceStage.IDLE else VoiceStage.WAIT
         stream?.finished = true
     }
@@ -170,7 +172,7 @@ internal class VoiceInput(
     private fun deliver() {
         val value = transcript
         transcript = ""
-        confirmed = false
+        autoProcessing = false
         stage = VoiceStage.IDLE
         delivery = scope.launch { send(value)?.let(notify) }
     }

@@ -137,6 +137,7 @@ internal class LanKeyboard(private val context: Context, private val scope: Coro
                         ?.takeIf { it.length <= 16 } ?: throw InvalidPassword()
                     val identity = if (secure) LanTls.identity() else null
                     val assets = listOf(
+                        "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png",
                         "index.html", "deck.css", "deck.js", "sounds.js",
                         "01-soft.wav", "02-wood.wav", "03-click.wav", "04-digital.wav",
                     ).associate { path ->

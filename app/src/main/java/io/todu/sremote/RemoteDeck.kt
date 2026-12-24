@@ -190,6 +190,10 @@ internal fun RemoteDeck(
                     if (first.isConsumed) return@awaitEachGesture
                     if (voice != null && voice.stage != VoiceStage.IDLE) return@awaitEachGesture
                     if (voice != null && keyAt(first.point())?.action == DeckAction.VOICE) {
+                        if (voice.autoProcessing) {
+                            first.consume()
+                            return@awaitEachGesture
+                        }
                         router.cancel()
                         schedule()
                         voiceGesture(first, voice, beginVoice) {
@@ -276,6 +280,7 @@ internal fun RemoteDeck(
                         KeyFace(
                             face, settings.theme, selected || (menu && menuOpen),
                             active, tight, selectionHeld, symbolScale,
+                            processing = key.action == DeckAction.VOICE && voice?.autoProcessing == true,
                             cancelling = recording && voice?.sliding == true,
                             fnLit = key.action == DeckAction.FN && !fn,
                         ) {
@@ -376,6 +381,7 @@ private fun KeyFace(
     tight: Boolean,
     dragging: Boolean,
     symbolScale: Float,
+    processing: Boolean,
     cancelling: Boolean,
     fnLit: Boolean,
     tap: () -> Unit,
@@ -398,6 +404,10 @@ private fun KeyFace(
                 role = Role.Button
                 if (key.code == VK_CAPITAL) stateDescription = if (selected) "已开启" else "已关闭"
                 if (key.action == DeckAction.FN) stateDescription = if (fnLit) "已开启" else "已关闭"
+                if (processing) {
+                    disabled()
+                    return@semantics
+                }
                 if (!active && !localMenu) disabled()
                 onClick {
                     if (active || localMenu) {
@@ -408,7 +418,9 @@ private fun KeyFace(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (key.icon != null) {
+        if (processing) {
+            VoiceProgress(labelColor, if (tight) 13 else 17)
+        } else if (key.icon != null) {
             SIcon(key.icon, key.label, labelColor, if (tight) 13 else 17)
         } else if (key.shifted != null) {
             val hint = (if (selected) theme.onAccent else theme.hint).copy(alpha = opacity)

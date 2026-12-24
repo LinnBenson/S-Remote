@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,8 +26,9 @@ internal suspend fun AwaitPointerEventScope.voiceGesture(
     beginVoice: () -> Unit,
     vibrate: () -> Unit,
 ) {
-    val handler = Handler(Looper.getMainLooper())
     first.consume()
+    if (voice.autoProcessing) return
+    val handler = Handler(Looper.getMainLooper())
     beginVoice()
     if (voice.stage != VoiceStage.CAPTURE) return
     vibrate()
@@ -66,12 +69,13 @@ internal fun FloatingVoiceKey(
     haptics: KeyboardHaptics,
     start: () -> Unit,
 ) {
+    val processing = voice.autoProcessing
     val view = LocalView.current
     val begin by rememberUpdatedState(start)
     Box(
         modifier.semantics(mergeDescendants = true) {
             role = Role.Button
-            onClick {
+            if (processing) disabled() else onClick {
                 begin()
                 true
             }
@@ -85,6 +89,17 @@ internal fun FloatingVoiceKey(
         }.padding(start = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        SIcon("mic", "语音输入", Color.White, 16)
+        if (processing) VoiceProgress(Color.White, 16)
+        else SIcon("mic", "语音输入", Color.White, 16)
     }
+}
+
+/** 沿用麦克风的尺寸，避免切换时改变按键布局。 */
+@Composable
+internal fun VoiceProgress(color: Color, size: Int) {
+    CircularProgressIndicator(
+        modifier = Modifier.size(size.dp).semantics { contentDescription = "正在识别" },
+        color = color,
+        strokeWidth = 2.dp,
+    )
 }

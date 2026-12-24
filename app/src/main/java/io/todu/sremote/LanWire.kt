@@ -45,9 +45,12 @@ internal class LanWire(socket: Socket) {
             val type = when (path) {
                 "/deck.js", "/sounds.js" -> "text/javascript"
                 "/deck.css" -> "text/css"
+                "/manifest.webmanifest" -> "application/manifest+json"
+                "/icon-180.png", "/icon-192.png", "/icon-512.png" -> "image/png"
                 else -> if (path.endsWith(".wav")) "audio/wav" else "text/html"
             }
             val policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+                "manifest-src 'self'; img-src 'self'; " +
                 "connect-src 'self' $ws://$host; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
             output.write(("HTTP/1.1 $status\r\nContent-Type: $type; charset=utf-8\r\n" +
                 "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: $policy\r\n" +
