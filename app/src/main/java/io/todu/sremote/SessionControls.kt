@@ -184,6 +184,7 @@ internal fun BoxScope.ConnectionNotice(
                 when (state) {
                     LinkState.FAILED -> "连接未恢复"
                     LinkState.RECONNECTING -> "正在重连"
+                    LinkState.CLOSING -> "正在断开上一台电脑"
                     else -> "正在连接"
                 },
                 fontWeight = FontWeight.Bold,
@@ -192,6 +193,7 @@ internal fun BoxScope.ConnectionNotice(
             )
             Text(
                 if (state == LinkState.FAILED) error.ifBlank { "检查网络后重试。" }
+                else if (state == LinkState.CLOSING) "断开后将自动连接。"
                 else if (state == LinkState.RECONNECTING) "连接恢复前，已暂停远端输入。" else "正在等待远端电脑响应。",
                 fontSize = 12.sp,
                 color = muted,

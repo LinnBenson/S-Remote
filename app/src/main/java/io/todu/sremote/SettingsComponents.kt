@@ -1,7 +1,10 @@
 package io.todu.sremote
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -159,6 +162,7 @@ internal fun Setting(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SliderSetting(label: String, value: Int, range: IntRange, unit: String = " dp", commit: (Int) -> Unit) {
     var draft by remember(value) { mutableIntStateOf(value) }
@@ -173,6 +177,19 @@ internal fun SliderSetting(label: String, value: Int, range: IntRange, unit: Str
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
             valueRange = range.first.toFloat()..range.last.toFloat(),
             onValueChangeFinished = { if (draft != value) commit(draft) },
+            thumb = {
+                Box(
+                    Modifier.size(22.dp)
+                        .background(blue, CircleShape)
+                        .border(2.dp, Color.White, CircleShape)
+                )
+            },
+            track = {
+                val fraction = (draft - range.first).toFloat() / (range.last - range.first)
+                Box(Modifier.fillMaxWidth().height(5.dp).background(line, CircleShape)) {
+                    Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(blue, CircleShape))
+                }
+            },
         )
     }
 }

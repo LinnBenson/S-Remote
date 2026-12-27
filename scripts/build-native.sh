@@ -19,7 +19,7 @@ if [[ ! -d "$source/.git" ]]; then
 fi
 [[ "$(git -C "$source" rev-parse HEAD)" == "$revision" ]] || { echo "Unexpected FreeRDP revision" >&2; exit 1; }
 # 复用构建目录时跳过已应用的补丁。
-for patch_file in "$PWD/scripts/audin-dictation.patch" "$PWD/scripts/remote-scale.patch"; do
+for patch_file in "$PWD/scripts/audin-dictation.patch" "$PWD/scripts/remote-scale.patch" "$PWD/scripts/session-media.patch"; do
   if ! git -C "$source" apply --reverse --check "$patch_file" 2>/dev/null; then
     git -C "$source" apply "$patch_file"
   fi

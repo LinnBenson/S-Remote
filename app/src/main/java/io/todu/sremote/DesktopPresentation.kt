@@ -12,12 +12,11 @@ import kotlin.math.floor
 import kotlin.math.sqrt
 
 /** 限帧时保留上次显示的像素，避免光标刷新绕过帧率限制。 */
-internal class DesktopPresentation {
+internal class DesktopPresentation(val refresh: FrameRefresh) {
     val interaction = InteractionRefresh()
-    @Volatile var refresh = FrameRefresh.REALTIME
-        private set
 
-    private var shown: Bitmap? = null
+    var shown: Bitmap? = null
+        private set
     // 少量相距较远的更新分别复制。区域过多时合并，限制每帧的绘制次数。
     private val dirty = Array(4) { Rect() }
     private var count = 0
@@ -27,19 +26,21 @@ internal class DesktopPresentation {
     private val copyPaint =
         Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
 
-    fun reset(mode: FrameRefresh = refresh) {
+    fun reset() {
         interaction.reset()
-        refresh = mode
         canvas.setBitmap(null)
         shown = null
         count = 0
         lastPresented = null
     }
 
-    fun display(source: Bitmap): Bitmap? = if (refresh == FrameRefresh.REALTIME) source else shown
-
     fun changed(left: Int, top: Int, right: Int, bottom: Int) {
-        if (refresh == FrameRefresh.REALTIME || left >= right || top >= bottom) return
+        if (left >= right || top >= bottom) return
+        // 新快照首次呈现需要复制整帧，只保留一个待刷新标记。
+        if (shown == null) {
+            count = 1
+            return
+        }
         for (i in 0 until count) {
             val region = dirty[i]
             if (region.intersects(left - 1, top - 1, right + 1, bottom + 1)) {
@@ -47,11 +48,23 @@ internal class DesktopPresentation {
                 return
             }
         }
-        if (count == dirty.size) {
-            for (i in 1 until count) dirty[0].union(dirty[i])
-            dirty[0].union(left, top, right, bottom)
-            count = 1
-        } else dirty[count++].set(left, top, right, bottom)
+        if (count < dirty.size) {
+            dirty[count++].set(left, top, right, bottom)
+            return
+        }
+        // 区域满时只扩展额外复制像素最少的一块，避免光标和角落更新跨越整屏。
+        var best = dirty[0]
+        var minimum = Int.MAX_VALUE
+        for (region in dirty) {
+            val width = maxOf(region.right, right) - minOf(region.left, left)
+            val height = maxOf(region.bottom, bottom) - minOf(region.top, top)
+            val extra = width * height - region.width() * region.height()
+            if (extra < minimum) {
+                minimum = extra
+                best = region
+            }
+        }
+        best.union(left, top, right, bottom)
     }
 
     fun due(now: Long): Long? =
@@ -75,9 +88,13 @@ internal class DesktopPresentation {
         if (existing == null) {
             canvas.setBitmap(target)
             bounds.set(0f, 0f, target.width.toFloat(), target.height.toFloat())
-        }
-        if (existing == null) {
             canvas.drawBitmap(source, null, bounds, copyPaint)
+        } else if (target.width == source.width && target.height == source.height) {
+            // 原尺寸快照直接拷贝变化区域，无需反复保存画布和裁剪整张位图。
+            for (i in 0 until count) {
+                val region = dirty[i]
+                canvas.drawBitmap(source, region, region, copyPaint)
+            }
         } else {
             // 缩小画面时多复制一圈像素，覆盖滤波采样的边界。
             val expand = if (sx < 1f || sy < 1f) 1 else 0

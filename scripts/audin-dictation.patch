@@ -1,5 +1,5 @@
 diff --git a/channels/audin/client/opensles/audin_opensl_es.c b/channels/audin/client/opensles/audin_opensl_es.c
-index 52281ae..f666909 100644
+index 52281ae..67f2e65 100644
 --- a/channels/audin/client/opensles/audin_opensl_es.c
 +++ b/channels/audin/client/opensles/audin_opensl_es.c
 @@ -34,6 +34,8 @@
@@ -11,7 +11,15 @@ index 52281ae..f666909 100644
  #include <freerdp/client/audin.h>
  
  #include "audin_main.h"
-@@ -61,6 +63,12 @@ typedef struct
+@@ -42,6 +44,7 @@
+ typedef struct
+ {
+ 	IAudinDevice iface;
++	BOOL closing;
+ 
+ 	char* device_name;
+ 	OPENSL_STREAM* stream;
+@@ -61,6 +64,12 @@ typedef struct
  
  static UINT audin_opensles_close(IAudinDevice* device);
  
@@ -24,7 +32,7 @@ index 52281ae..f666909 100644
  static void audin_receive(void* context, const void* data, size_t size)
  {
  	UINT error;
-@@ -92,6 +100,7 @@ static UINT audin_opensles_free(IAudinDevice* device)
+@@ -92,6 +101,7 @@ static UINT audin_opensles_free(IAudinDevice* device)
  
  	WLog_Print(opensles->log, WLOG_DEBUG, "device=%p", (void*)device);
  
@@ -32,7 +40,7 @@ index 52281ae..f666909 100644
  	free(opensles->device_name);
  	free(opensles);
  	return CHANNEL_RC_OK;
-@@ -189,60 +198,79 @@ static UINT audin_opensles_set_format(IAudinDevice* device, const AUDIO_FORMAT*
+@@ -189,60 +199,92 @@ static UINT audin_opensles_set_format(IAudinDevice* device, const AUDIO_FORMAT*
   *
   * @return 0 on success, otherwise a Win32 error code
   */
@@ -76,43 +84,23 @@ index 52281ae..f666909 100644
 -		goto error_out;
 +		mic->receive = receive;
 +		mic->user_data = user_data;
-+		if (dictating || start_capture(mic))
++		if (mic->closing || dictating || start_capture(mic))
 +		{
 +			requested = mic;
 +			status = CHANNEL_RC_OK;
 +		}
  	}
--
--	opensles->receive = receive;
--	opensles->user_data = user_data;
--	return CHANNEL_RC_OK;
--error_out:
--	audin_opensles_close(device);
--	return ERROR_INTERNAL_ERROR;
 +	pthread_mutex_unlock(&micLock);
 +	return status;
- }
++}
  
--/**
-- * Function description
-- *
-- * @return 0 on success, otherwise a Win32 error code
-- */
--UINT audin_opensles_close(IAudinDevice* device)
+-	opensles->receive = receive;
+-	opensles->user_data = user_data;
 +static UINT audin_opensles_close(IAudinDevice* device)
- {
--	AudinOpenSLESDevice* opensles = (AudinOpenSLESDevice*)device;
--
--	if (!opensles)
++{
 +	AudinOpenSLESDevice* mic = (AudinOpenSLESDevice*)device;
 +	if (!mic)
- 		return ERROR_INVALID_PARAMETER;
--
--	WLog_Print(opensles->log, WLOG_DEBUG, "device=%p", (void*)device);
--	android_CloseRecDevice(opensles->stream);
--	opensles->receive = nullptr;
--	opensles->user_data = nullptr;
--	opensles->stream = nullptr;
++		return ERROR_INVALID_PARAMETER;
 +	pthread_mutex_lock(&micLock);
 +	if (requested == mic)
 +	{
@@ -123,6 +111,9 @@ index 52281ae..f666909 100644
 +	mic->user_data = nullptr;
 +	pthread_mutex_unlock(&micLock);
  	return CHANNEL_RC_OK;
+-error_out:
+-	audin_opensles_close(device);
+-	return ERROR_INTERNAL_ERROR;
  }
  
 -/**
@@ -130,6 +121,30 @@ index 52281ae..f666909 100644
 - *
 - * @return 0 on success, otherwise a Win32 error code
 - */
+-UINT audin_opensles_close(IAudinDevice* device)
++// 退出与听写分别控制采集，避免听写结束时重新打开正在关闭的设备。
++JNIEXPORT void JNICALL Java_com_freerdp_freerdpcore_services_LibFreeRDP_stopMicrophone(
++    JNIEnv* env, jclass cls, jlong instance)
+ {
+-	AudinOpenSLESDevice* opensles = (AudinOpenSLESDevice*)device;
+-
+-	if (!opensles)
+-		return ERROR_INVALID_PARAMETER;
++	pthread_mutex_lock(&micLock);
++	if (requested && requested->rdpcontext && requested->rdpcontext->instance == (freerdp*)instance)
++	{
++		requested->closing = TRUE;
++		stop_capture(requested);
++	}
++	pthread_mutex_unlock(&micLock);
++}
+ 
+-	WLog_Print(opensles->log, WLOG_DEBUG, "device=%p", (void*)device);
+-	android_CloseRecDevice(opensles->stream);
+-	opensles->receive = nullptr;
+-	opensles->user_data = nullptr;
+-	opensles->stream = nullptr;
+-	return CHANNEL_RC_OK;
 +// 远端可能在听写过程中才打开麦克风，或在听写结束前关闭通道。
 +JNIEXPORT jboolean JNICALL
 +Java_com_freerdp_freerdpcore_services_LibFreeRDP_setDictating(JNIEnv* env, jclass cls, jboolean active)
@@ -141,15 +156,20 @@ index 52281ae..f666909 100644
 +	BOOL ok = TRUE;
 +	if (requested)
 +	{
-+		if (dictating)
++		if (requested->closing || dictating)
 +			stop_capture(requested);
 +		else if (!requested->stream)
 +			ok = start_capture(requested);
 +	}
 +	pthread_mutex_unlock(&micLock);
 +	return ok ? JNI_TRUE : JNI_FALSE;
-+}
-+
+ }
+ 
+-/**
+- * Function description
+- *
+- * @return 0 on success, otherwise a Win32 error code
+- */
  static UINT audin_opensles_parse_addin_args(AudinOpenSLESDevice* device, const ADDIN_ARGV* args)
  {
  	UINT status;

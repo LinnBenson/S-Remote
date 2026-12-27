@@ -5,16 +5,19 @@ import androidx.compose.runtime.*
 
 /** 仅在当前界面生命周期内保留编辑草稿和临时凭据，避免密码进入保存状态。 */
 internal class ComputerState(context: Context, resumedProfile: Computer?) {
-    val shortcuts = ComputerShortcuts(context.applicationContext)
+    private val app = context.applicationContext
+    val shortcuts by lazy(LazyThreadSafetyMode.NONE) { ComputerShortcuts(app) }
     private val store = ComputerStore(context)
-    private val passwords = PasswordStore(context)
-    private val keyboardStore = KeyboardSettingsStore(context)
-    var keyboardSettings by mutableStateOf(keyboardStore.read())
+    // 首页只读取电脑列表，凭据和键盘偏好在首次进入相关功能时加载。
+    private val passwords by lazy(LazyThreadSafetyMode.NONE) { PasswordStore(app) }
+    private val keyboardStore by lazy(LazyThreadSafetyMode.NONE) { KeyboardSettingsStore(app) }
+    private val keyboardState by lazy(LazyThreadSafetyMode.NONE) { mutableStateOf(keyboardStore.read()) }
+    val keyboardSettings get() = keyboardState.value
 
     fun updateKeyboard(settings: KeyboardSettings) {
         val updated = settings.bounded()
         keyboardStore.save(updated)
-        keyboardSettings = updated
+        keyboardState.value = updated
     }
 
     var search by mutableStateOf("")
@@ -29,7 +32,10 @@ internal class ComputerState(context: Context, resumedProfile: Computer?) {
 
     var devices by mutableStateOf(store.read())
     var screen by mutableStateOf(if (resumedProfile == null) "home" else "session")
-    var editing by mutableStateOf(Computer())
+    private val draft by lazy(LazyThreadSafetyMode.NONE) { mutableStateOf(Computer()) }
+    var editing: Computer
+        get() = draft.value
+        set(value) { draft.value = value }
     var passwordDraft by mutableStateOf("")
     var rememberPassword by mutableStateOf(false)
     var originalCredential by mutableStateOf<String?>(null)

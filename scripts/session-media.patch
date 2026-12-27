@@ -1,0 +1,525 @@
+--- a/client/Android/Studio/freeRDPCore/src/main/cpp/android_freerdp.c
++++ b/client/Android/Studio/freeRDPCore/src/main/cpp/android_freerdp.c
+@@ -178,4 +178,13 @@
+ 	if (ninvalid < 1)
+ 		return TRUE;
++
++	// 后台仍解码到 GDI，跳过脏矩形遍历和 Android 位图复制。
++	if (__atomic_load_n(&ctx->hidden, __ATOMIC_ACQUIRE))
++	{
++		ctx->missedPaint = TRUE;
++		hwnd->invalid->null = TRUE;
++		hwnd->ninvalid = 0;
++		return TRUE;
++	}
+ 
+ 	cinvalid = hwnd->cinvalid;
+@@ -636,4 +645,27 @@
+ }
+ 
++JNIEXPORT void JNICALL Java_com_freerdp_freerdpcore_services_LibFreeRDP_setVisible(
++    JNIEnv* env, jclass cls, jlong instance, jboolean visible)
++{
++	freerdp* inst = (freerdp*)instance;
++	androidContext* ctx = (androidContext*)inst->context;
++	if (__atomic_exchange_n(&ctx->hidden, !visible, __ATOMIC_RELEASE) && visible)
++		SetEvent(android_get_handle(inst));
++}
++
++// 在解码线程读取当前帧，静止桌面也能在恢复前台后补齐。
++static void android_resume_paint(rdpContext* context)
++{
++	androidContext* ctx = (androidContext*)context;
++	rdpGdi* gdi = context->gdi;
++	if (ctx->missedPaint && !__atomic_load_n(&ctx->hidden, __ATOMIC_ACQUIRE) &&
++	    gdi && gdi->primary_buffer)
++	{
++		ctx->missedPaint = FALSE;
++		freerdp_callback("OnGraphicsUpdate", "(JIIII)V", (jlong)context->instance,
++		                 0, 0, gdi->width, gdi->height);
++	}
++}
++
+ static int android_freerdp_run(freerdp* instance)
+ {
+@@ -693,4 +725,5 @@
+ 			break;
+ 		}
++		android_resume_paint(context);
+ 	}
+ 
+@@ -900,5 +933,14 @@
+ 
+ 	if (inst)
++	{
++		// 终止通知先于线程退出，后台回收时归还线程句柄。
++		androidContext* ctx = (androidContext*)inst->context;
++		if (ctx->thread)
++		{
++			WaitForSingleObject(ctx->thread, INFINITE);
++			CloseHandle(ctx->thread);
++		}
+ 		freerdp_client_context_free(inst->context);
++	}
+ 
+ #if defined(WITH_GPROF)
+--- a/client/Android/Studio/freeRDPCore/src/main/cpp/android_freerdp.h
++++ b/client/Android/Studio/freeRDPCore/src/main/cpp/android_freerdp.h
+@@ -47,4 +47,6 @@
+ 
+ 	HANDLE foregroundEvent;
++	LONG hidden;
++	BOOL missedPaint;
+ } androidContext;
+ 
+--- a/channels/rdpsnd/client/opensles/opensl_io.c
++++ b/channels/rdpsnd/client/opensles/opensl_io.c
+@@ -29,4 +29,7 @@
+ 
+ #include <winpr/assert.h>
++#include <winpr/sysinfo.h>
++#include <jni.h>
++#include <pthread.h>
+ 
+ #include "rdpsnd_main.h"
+@@ -36,4 +39,90 @@
+ 
+ static void bqPlayerCallback(SLAndroidSimpleBufferQueueItf bq, void* context);
++
++// 单会话的播放通知只在有数据时触发。实时回调不接触 JVM。
++static pthread_mutex_t playbackLock = PTHREAD_MUTEX_INITIALIZER;
++static JavaVM* vm;
++static jobject listener;
++static jmethodID notifyPlayback;
++static UINT64 lastSound;
++static BOOL notified;
++static BOOL muted = TRUE;
++static OPENSL_STREAM* current;
++
++JNIEXPORT void JNICALL Java_com_freerdp_freerdpcore_services_LibFreeRDP_watchPlayback(
++    JNIEnv* env, jclass cls, jobject callback)
++{
++	pthread_mutex_lock(&playbackLock);
++	if (listener)
++		(*env)->DeleteGlobalRef(env, listener);
++	listener = callback ? (*env)->NewGlobalRef(env, callback) : nullptr;
++	if (listener)
++	{
++		(*env)->GetJavaVM(env, &vm);
++		jclass type = (*env)->GetObjectClass(env, callback);
++		notifyPlayback = (*env)->GetMethodID(env, type, "run", "()V");
++	}
++	notified = FALSE;
++	muted = !listener;
++	pthread_mutex_unlock(&playbackLock);
++}
++
++JNIEXPORT void JNICALL Java_com_freerdp_freerdpcore_services_LibFreeRDP_mutePlayback(
++    JNIEnv* env, jclass cls, jboolean value)
++{
++	pthread_mutex_lock(&playbackLock);
++	muted = value || !listener;
++	if (current && current->bqPlayerVolume)
++		android_SetOutputMute(current, muted || current->remoteMuted);
++	pthread_mutex_unlock(&playbackLock);
++}
++
++// 只在一段声音开始时进入 JVM，连续播放由主线程低频检查空闲时间。
++JNIEXPORT jlong JNICALL Java_com_freerdp_freerdpcore_services_LibFreeRDP_playbackIdle(
++    JNIEnv* env, jclass cls, jlong timeout)
++{
++	pthread_mutex_lock(&playbackLock);
++	const UINT64 elapsed = GetTickCount64() - lastSound;
++	if (elapsed >= (UINT64)timeout)
++		notified = FALSE;
++	pthread_mutex_unlock(&playbackLock);
++	return (jlong)elapsed;
++}
++
++static BOOL playback_allowed(OPENSL_STREAM* p, UINT64 now)
++{
++	pthread_mutex_lock(&playbackLock);
++	if (listener && !p->remoteMuted)
++		lastSound = now;
++	if (listener && !p->remoteMuted && !notified)
++	{
++		JNIEnv* env = nullptr;
++		BOOL attach = (*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED;
++		if (attach)
++			(*vm)->AttachCurrentThread(vm, &env, nullptr);
++		if (env)
++		{
++			(*env)->CallVoidMethod(env, listener, notifyPlayback);
++			if ((*env)->ExceptionCheck(env))
++				(*env)->ExceptionClear(env);
++			else
++				notified = TRUE;
++			if (attach)
++				(*vm)->DetachCurrentThread(vm);
++		}
++	}
++	BOOL allowed = !muted && !p->remoteMuted;
++	pthread_mutex_unlock(&playbackLock);
++	return allowed;
++}
++
++void android_RemoteMute(OPENSL_STREAM* p, BOOL value)
++{
++	pthread_mutex_lock(&playbackLock);
++	p->remoteMuted = value;
++	if (p->bqPlayerVolume)
++		android_SetOutputMute(p, muted || value);
++	pthread_mutex_unlock(&playbackLock);
++}
+ 
+ // creates the OpenSL ES audio engine
+@@ -295,83 +384,99 @@
+ 	}
+ 
+-	p->queue = Queue_New(TRUE, -1, -1);
+-
+-	if (!p->queue)
++	p->slots = calloc(p->queuesize, sizeof(*p->slots));
++	if (!p->slots)
+ 	{
+ 		android_CloseAudioDevice(p);
+ 		return nullptr;
+ 	}
+-
++	p->targetMs = 120;
++	pthread_mutex_lock(&playbackLock);
++	current = p;
++	pthread_mutex_unlock(&playbackLock);
+ 	return p;
+ }
+ 
+-// close the android audio device
+ void android_CloseAudioDevice(OPENSL_STREAM* p)
+ {
+-	if (p == nullptr)
++	if (!p)
+ 		return;
+-
++	pthread_mutex_lock(&playbackLock);
++	if (current == p)
++		current = nullptr;
++	pthread_mutex_unlock(&playbackLock);
++	if (p->bqPlayerPlay)
++		(*p->bqPlayerPlay)->SetPlayState(p->bqPlayerPlay, SL_PLAYSTATE_STOPPED);
++	if (p->bqPlayerBufferQueue)
++		(*p->bqPlayerBufferQueue)->Clear(p->bqPlayerBufferQueue);
+ 	openSLDestroyEngine(p);
+-
+-	if (p->queue)
+-		Queue_Free(p->queue);
+-
++	if (p->slots)
++	{
++		for (unsigned int i = 0; i < p->queuesize; i++)
++			free(p->slots[i].data);
++		free(p->slots);
++	}
+ 	free(p);
+ }
+ 
+-// this callback handler is called every time a buffer finishes playing
++// 单生产者、单消费者。播放完成后才允许写线程复用该槽。
+ static void bqPlayerCallback(SLAndroidSimpleBufferQueueItf bq, void* context)
+ {
+-	OPENSL_STREAM* p = (OPENSL_STREAM*)context;
+-	WINPR_ASSERT(p);
+-	WINPR_ASSERT(p->queue);
+-	void* data = Queue_Dequeue(p->queue);
+-	free(data);
+-}
+-
+-// puts a buffer of size samples to the device
++	OPENSL_STREAM* p = context;
++	if (!__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE))
++		return;
++	__atomic_fetch_sub(&p->samples, p->slots[p->head].samples, __ATOMIC_RELAXED);
++	p->head = (p->head + 1) % p->queuesize;
++	__atomic_fetch_sub(&p->pending, 1, __ATOMIC_RELEASE);
++}
++
+ int android_AudioOut(OPENSL_STREAM* p, const short* buffer, int size)
+ {
+-	WINPR_ASSERT(p);
+-	WINPR_ASSERT(buffer);
+-	WINPR_ASSERT(size > 0);
+-
+-	HANDLE ev = Queue_Event(p->queue);
+-	/* Assure, that the queue is not full. */
+-	if (p->queuesize <= Queue_Count(p->queue) && WaitForSingleObject(ev, INFINITE) == WAIT_FAILED)
+-	{
+-		DEBUG_SND("WaitForSingleObject failed!");
++	const UINT64 now = GetTickCount64();
++	// 纯静音无需启动音频焦点或向空队列提交缓冲区。
++	if (size <= 0)
++		return 0;
++	const size_t bytes = sizeof(short) * size;
++	const BYTE* raw = (const BYTE*)buffer;
++	const unsigned int count = __atomic_load_n(&p->pending, __ATOMIC_ACQUIRE);
++	const BOOL silent = !raw[0] && !memcmp(raw, raw + 1, bytes - 1);
++	if (silent ? (!count || now - p->lastPacket > 250) : !playback_allowed(p, now))
++		return 0;
++	const UINT64 rate = (UINT64)p->sr * p->outchannels;
++	const UINT64 queued = __atomic_load_n(&p->samples, __ATOMIC_RELAXED);
++	const UINT64 ms = queued * 1000 / rate;
++
++	// 短时断流后放宽积压上限，连续稳定时逐步收紧。正常播放无需等待填满。
++	if (now - p->lastPacket > 1000)
++		p->targetMs = 120;
++	else if (!count && p->targetMs < 220)
++		p->targetMs = MIN(220U, p->targetMs + 10);
++	else if (count && p->targetMs > 90)
++		p->targetMs--;
++	if (!silent)
++		p->lastPacket = now;
++	if (count >= p->queuesize || (count >= 2 && ms >= p->targetMs))
++		return (int)ms;
++
++	struct AudioSlot* slot = &p->slots[p->tail];
++	if (slot->capacity < bytes)
++	{
++		void* data = realloc(slot->data, bytes);
++		if (!data)
++			return -1;
++		slot->data = data;
++		slot->capacity = bytes;
++	}
++	memcpy(slot->data, buffer, bytes);
++	slot->samples = size;
++	__atomic_fetch_add(&p->samples, size, __ATOMIC_RELAXED);
++	__atomic_fetch_add(&p->pending, 1, __ATOMIC_RELEASE);
++	if ((*p->bqPlayerBufferQueue)->Enqueue(p->bqPlayerBufferQueue, slot->data, bytes) != SL_RESULT_SUCCESS)
++	{
++		__atomic_fetch_sub(&p->samples, size, __ATOMIC_RELAXED);
++		__atomic_fetch_sub(&p->pending, 1, __ATOMIC_RELEASE);
+ 		return -1;
+ 	}
+-
+-	void* data = calloc(size, sizeof(short));
+-
+-	if (!data)
+-	{
+-		DEBUG_SND("unable to allocate a buffer");
+-		return -1;
+-	}
+-
+-	memcpy(data, buffer, size * sizeof(short));
+-	if (!Queue_Enqueue(p->queue, data))
+-	{
+-		free(data);
+-		return -1;
+-	}
+-	(*p->bqPlayerBufferQueue)->Enqueue(p->bqPlayerBufferQueue, data, sizeof(short) * size);
+-	return size;
+-}
+-
+-int android_GetOutputMute(OPENSL_STREAM* p)
+-{
+-	SLboolean mute;
+-	WINPR_ASSERT(p);
+-	WINPR_ASSERT(p->bqPlayerVolume);
+-	SLresult rc = (*p->bqPlayerVolume)->GetMute(p->bqPlayerVolume, &mute);
+-
+-	if (SL_RESULT_SUCCESS != rc)
+-		return SL_BOOLEAN_FALSE;
+-
+-	return mute;
++	p->tail = (p->tail + 1) % p->queuesize;
++	return (int)((queued + size) * 1000 / rate);
+ }
+ 
+--- a/channels/rdpsnd/client/opensles/opensl_io.h
++++ b/channels/rdpsnd/client/opensles/opensl_io.h
+@@ -63,5 +63,17 @@
+ 
+ 		unsigned int queuesize;
+-		wQueue* queue;
++		struct AudioSlot
++		{
++			void* data;
++			size_t capacity;
++			unsigned int samples;
++		} *slots;
++		unsigned int head;
++		unsigned int tail;
++		unsigned int pending;
++		unsigned int samples;
++		unsigned int targetMs;
++		UINT64 lastPacket;
++		BOOL remoteMuted;
+ 	} OPENSL_STREAM;
+ 
+@@ -76,5 +88,5 @@
+ 	FREERDP_LOCAL void android_CloseAudioDevice(OPENSL_STREAM* p);
+ 	/*
+-	Write a buffer to the OpenSL stream *p, of size samples. Returns the number of samples written.
++	写入 PCM，返回预计排队毫秒数，失败返回负数。
+ 	*/
+ 	FREERDP_LOCAL int android_AudioOut(OPENSL_STREAM* p, const short* buffer, int size);
+@@ -84,10 +96,7 @@
+ 	FREERDP_LOCAL void android_SetInputVolume(OPENSL_STREAM* p, int level);
+ 	/*
+-	 * Get the current output mute setting.
+-	 */
+-	FREERDP_LOCAL int android_GetOutputMute(OPENSL_STREAM* p);
+-	/*
+ 	 * Change the current output mute setting.
+ 	 */
++	FREERDP_LOCAL void android_RemoteMute(OPENSL_STREAM* p, BOOL value);
+ 	FREERDP_LOCAL BOOL android_SetOutputMute(OPENSL_STREAM* p, BOOL mute);
+ 	/*
+--- a/channels/rdpsnd/client/opensles/rdpsnd_opensles.c
++++ b/channels/rdpsnd/client/opensles/rdpsnd_opensles.c
+@@ -44,7 +44,4 @@
+ 	rdpsndDevicePlugin device;
+ 
+-	UINT32 latency;
+-	int wformat;
+-	int block_size;
+ 	char* device_name;
+ 
+@@ -55,5 +52,4 @@
+ 	UINT32 rate;
+ 	UINT32 channels;
+-	int format;
+ } rdpsndopenslesPlugin;
+ 
+@@ -61,5 +57,5 @@
+ {
+ 	const int min = SL_MILLIBEL_MIN;
+-	const int step = max - min;
++	const INT64 step = max - min;
+ 	const int rc = (level * step / 0xFFFF) + min;
+ 	DEBUG_SND("level=%hu, min=%d, max=%d, step=%d, result=%d", level, min, max, step, rc);
+@@ -71,5 +67,5 @@
+ 	const int min = SL_MILLIBEL_MIN;
+ 	const int range = max - min;
+-	const int rc = ((millibel - min) * 0xFFFF + range / 2 + 1) / range;
++	const int rc = ((INT64)(millibel - min) * 0xFFFF + range / 2 + 1) / range;
+ 	DEBUG_SND("millibel=%d, min=%d, max=%d, range=%d, result=%d", millibel, min, max, range, rc);
+ 	return rc;
+@@ -93,61 +89,21 @@
+ static BOOL rdpsnd_opensles_set_volume(rdpsndDevicePlugin* device, UINT32 volume);
+ 
+-static int rdpsnd_opensles_set_params(rdpsndopenslesPlugin* opensles)
+-{
+-	DEBUG_SND("opensles=%p", (void*)opensles);
+-
+-	if (!rdpsnd_opensles_check_handle(opensles))
+-		return 0;
+-
+-	if (opensles->stream)
+-		android_CloseAudioDevice(opensles->stream);
+-
+-	opensles->stream = android_OpenAudioDevice(opensles->rate, opensles->channels, 20);
+-	return 0;
+-}
+-
+-static BOOL rdpsnd_opensles_set_format(rdpsndDevicePlugin* device, const AUDIO_FORMAT* format,
+-                                       UINT32 latency)
+-{
+-	rdpsndopenslesPlugin* opensles = (rdpsndopenslesPlugin*)device;
+-	rdpsnd_opensles_check_handle(opensles);
+-	DEBUG_SND("opensles=%p format=%p, latency=%" PRIu32, (void*)opensles, (void*)format, latency);
+-
+-	if (format)
+-	{
+-		DEBUG_SND("format=%" PRIu16 ", cbsize=%" PRIu16 ", samples=%" PRIu32 ", bits=%" PRIu16
+-		          ", channels=%" PRIu16 ", align=%" PRIu16 "",
+-		          format->wFormatTag, format->cbSize, format->nSamplesPerSec,
+-		          format->wBitsPerSample, format->nChannels, format->nBlockAlign);
+-		opensles->rate = format->nSamplesPerSec;
+-		opensles->channels = format->nChannels;
+-		opensles->format = format->wFormatTag;
+-		opensles->wformat = format->wFormatTag;
+-		opensles->block_size = format->nBlockAlign;
+-	}
+-
+-	opensles->latency = latency;
+-	return (rdpsnd_opensles_set_params(opensles) == 0);
+-}
+-
+ static BOOL rdpsnd_opensles_open(rdpsndDevicePlugin* device, const AUDIO_FORMAT* format,
+                                  UINT32 latency)
+ {
+ 	rdpsndopenslesPlugin* opensles = (rdpsndopenslesPlugin*)device;
+-	DEBUG_SND("opensles=%p format=%p, latency=%" PRIu32 ", rate=%" PRIu32 "", (void*)opensles,
+-	          (void*)format, latency, opensles->rate);
+-
+-	if (rdpsnd_opensles_check_handle(opensles))
++	if (!format || !format->nSamplesPerSec || !format->nChannels)
++		return FALSE;
++	if (opensles->stream)
+ 		return TRUE;
+ 
++	// 直接按协商格式创建播放器，避免先打开默认设备再销毁。
++	opensles->rate = format->nSamplesPerSec;
++	opensles->channels = format->nChannels;
+ 	opensles->stream = android_OpenAudioDevice(opensles->rate, opensles->channels, 20);
+-	WINPR_ASSERT(opensles->stream);
+-
+ 	if (!opensles->stream)
+-		WLog_ERR(TAG, "android_OpenAudioDevice failed");
+-	else
+-		rdpsnd_opensles_set_volume(device, opensles->volume);
+-
+-	return rdpsnd_opensles_set_format(device, format, latency);
++		return FALSE;
++	rdpsnd_opensles_set_volume(device, opensles->volume);
++	return TRUE;
+ }
+ 
+@@ -169,4 +125,5 @@
+ 	DEBUG_SND("opensles=%p", (void*)opensles);
+ 	WINPR_ASSERT(opensles);
++	rdpsnd_opensles_close(device);
+ 	WINPR_ASSERT(opensles->device_name);
+ 	free(opensles->device_name);
+@@ -213,10 +170,10 @@
+ 		const int rc = android_GetOutputVolume(opensles->stream);
+ 
+-		if (android_GetOutputMute(opensles->stream))
++		if (opensles->stream->remoteMuted)
+ 			opensles->volume = 0;
+ 		else
+ 		{
+ 			const unsigned short vol = rdpsnd_opensles_millibel_to_volume(rc, max);
+-			opensles->volume = (vol << 16) | (vol & 0xFFFF);
++			opensles->volume = ((UINT32)vol << 16) | (vol & 0xFFFF);
+ 		}
+ 	}
+@@ -235,5 +192,5 @@
+ 	{
+ 		if (0 == opensles->volume)
+-			return android_SetOutputMute(opensles->stream, true);
++			android_RemoteMute(opensles->stream, TRUE);
+ 		else
+ 		{
+@@ -241,6 +198,5 @@
+ 			const int vol = rdpsnd_opensles_volume_to_millibel(value & 0xFFFF, max);
+ 
+-			if (!android_SetOutputMute(opensles->stream, false))
+-				return FALSE;
++			android_RemoteMute(opensles->stream, FALSE);
+ 
+ 			if (!android_SetOutputVolume(opensles->stream, vol))
+@@ -276,5 +232,5 @@
+ 		WLog_ERR(TAG, "android_AudioOut failed (%d)", ret);
+ 
+-	return 10; /* TODO: Get real latencry in [ms] */
++	return ret > 0 ? (UINT32)ret : 0;
+ }
+ 
+@@ -362,7 +318,5 @@
+ 	}
+ 
+-	opensles->rate = 44100;
+-	opensles->channels = 2;
+-	opensles->format = WAVE_FORMAT_ADPCM;
++	opensles->volume = UINT32_MAX;
+ 	pEntryPoints->pRegisterRdpsndDevice(pEntryPoints->rdpsnd, (rdpsndDevicePlugin*)opensles);
+ 	DEBUG_SND("success");

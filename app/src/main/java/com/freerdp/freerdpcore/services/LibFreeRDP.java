@@ -293,6 +293,12 @@ public class LibFreeRDP
 	}
 
 	/** 听写期间释放共享录音设备，不断开音频通道。 */
+	public static native void setVisible(long inst, boolean visible);
+	public static native void watchPlayback(Runnable callback);
+	public static native long playbackIdle(long timeout);
+	public static native void mutePlayback(boolean muted);
+	public static native void stopMicrophone(long instance);
+
 	public static native boolean setDictating(boolean active);
 
 	public static boolean isUnicodeInputSupported(long inst)

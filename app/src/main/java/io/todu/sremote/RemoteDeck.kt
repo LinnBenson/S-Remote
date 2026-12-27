@@ -55,6 +55,21 @@ internal fun KeyboardDeckFrame(
     )
 }
 
+/** 触摸路由只更新发生变化的键帽。两层键盘共用的修饰键在切换 Fn 后保留高亮。 */
+private class DeckHighlights {
+    private val states = mutableMapOf<DeckKey, MutableState<Boolean>>()
+    private var previous = emptySet<DeckKey>()
+
+    fun state(key: DeckKey): State<Boolean> = states.getOrPut(key) { mutableStateOf(key in previous) }
+
+    fun update(keys: Set<DeckKey>) {
+        if (keys == previous) return
+        for (key in previous) if (key !in keys) states[key]?.value = false
+        for (key in keys) if (key !in previous) states[key]?.value = true
+        previous = keys
+    }
+}
+
 @Composable
 internal fun RemoteDeck(
     fn: Boolean,
@@ -87,8 +102,8 @@ internal fun RemoteDeck(
     }
     val keys = remember(rows) { rows.flatten() }
     val liveRows by rememberUpdatedState(rows)
-    var pressed by remember { mutableStateOf(emptySet<DeckKey>()) }
-    var pressedPad by remember { mutableStateOf<Boolean?>(null) }
+    val highlights = remember { DeckHighlights() }
+    val pressedPad = remember { mutableStateOf<Boolean?>(null) }
     var selectionHeld by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val hapticView = LocalView.current
@@ -141,11 +156,11 @@ internal fun RemoteDeck(
                     }
 
                     override fun highlight(keys: Set<DeckKey>) {
-                        pressed = keys
+                        highlights.update(keys)
                     }
 
                     override fun highlightPadButton(right: Boolean?) {
-                        pressedPad = right
+                        pressedPad.value = right
                     }
                 },
                 hold,
@@ -269,19 +284,20 @@ internal fun RemoteDeck(
                 for (index in hidden until cells.size) {
                     val key = keys[index]
                     val recording = key.action == DeckAction.VOICE && voice?.stage == VoiceStage.CAPTURE
-                    val selected = recording || key in pressed || (key.code == VK_CAPITAL && capsLocked)
+                    val pressed = highlights.state(key)
+                    val selected = recording || (key.code == VK_CAPITAL && capsLocked)
                     if (key.action == DeckAction.PAD)
                         PadFace(
                             key,
                             settings.theme,
-                            key.mouseButton != null && (selected || pressedPad == key.mouseButton),
+                            pressed, pressedPad,
                             active,
                         ) { router.accessibilityTap(key) }
                     else {
                         val menu = key.action == DeckAction.MENU
                         val face = if (menu && menuOpen) key.copy(label = "关闭会话菜单", icon = "deck_close") else key
                         KeyFace(
-                            face, settings.theme, selected || (menu && menuOpen),
+                            face, settings.theme, pressed, selected || (menu && menuOpen),
                             active, tight, selectionHeld, symbolScale,
                             processing = key.action == DeckAction.VOICE && voice?.autoProcessing == true,
                             cancelling = recording && voice?.sliding == true,
@@ -314,11 +330,13 @@ internal fun RemoteDeck(
 private fun PadFace(
     key: DeckKey,
     theme: KeyboardTheme,
-    selected: Boolean,
+    pressed: State<Boolean>,
+    pressedPad: State<Boolean?>,
     active: Boolean,
     tap: () -> Unit,
 ) {
     val right = key.mouseButton
+    val selected = right != null && (pressed.value || pressedPad.value == right)
     val shape = RoundedCornerShape(9.dp)
     val face =
         when {
@@ -379,7 +397,8 @@ private fun PadFace(
 private fun KeyFace(
     key: DeckKey,
     theme: KeyboardTheme,
-    selected: Boolean,
+    pressed: State<Boolean>,
+    lit: Boolean,
     active: Boolean,
     tight: Boolean,
     dragging: Boolean,
@@ -390,6 +409,7 @@ private fun KeyFace(
     tap: () -> Unit,
 ) {
     // 直接调整绘制颜色，避免拖动时为每个键帽创建离屏图层。
+    val selected = lit || pressed.value
     val opacity = if (dragging) .48f else 1f
     // 连接中远端输入已停用，本地菜单仍需响应点击。
     val localMenu = !active && key.action == DeckAction.MENU

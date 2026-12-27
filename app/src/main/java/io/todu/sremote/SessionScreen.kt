@@ -166,8 +166,10 @@ internal fun SessionScreen(
         if (!vnc) {
             // 倍率按布局恢复，与是否动态调整分辨率无关。
             SideEffect { session.requestedScale = remoteScale }
-            LaunchedEffect(layout, remoteScale, visible, state, resolving) {
-                if (!visible || state != LinkState.CONNECTED || resolving) return@LaunchedEffect
+            LaunchedEffect(layout, remoteScale, visible, state, resolving, viewW, resizeH, resizingDivider) {
+                // 折叠动画和分隔条拖动结束后再校验倍率，避免用过渡尺寸申请第二次切屏。
+                if (!visible || state != LinkState.CONNECTED || resolving || resizingDivider ||
+                    viewW <= 0 || resizeH <= 0 || !session.needsRemoteScale(remoteScale)) return@LaunchedEffect
                 // 同时换屏时优先由尺寸请求携带倍率。
                 delay(450)
                 repeat(3) { attempt ->

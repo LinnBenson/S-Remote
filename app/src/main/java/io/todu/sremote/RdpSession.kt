@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.freerdp.freerdpcore.services.LibFreeRDP
@@ -17,6 +18,10 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+// 取消必须排在同一实例的释放之前，退出 Activity 后也要完成回收。
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val disposal = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
 
 private val messageBreaks = Regex("[\r\n\t]+")
 
@@ -52,6 +57,7 @@ internal enum class CertificateTrust(val native: Int) {
 
 enum class LinkState {
     CLOSED,
+    CLOSING,
     CONNECTING,
     CONNECTED,
     RECONNECTING,
@@ -64,6 +70,7 @@ class RdpSession(app: Application) :
     private val appContext = app.applicationContext
     internal val lan by lazy { LanKeyboard(appContext, viewModelScope) }
     private val main = Handler(Looper.getMainLooper())
+    private var audio: RemoteAudio? = null
     private val _state = MutableStateFlow(LinkState.CLOSED)
     val state = _state.asStateFlow()
     private val _inputEpoch = MutableStateFlow(0L)
@@ -80,7 +87,9 @@ class RdpSession(app: Application) :
     internal fun beginDraw() = graphicsPending.set(false)
 
     fun setVisible(value: Boolean) {
+        if (visible == value) return
         _visible.value = value
+        if (instance != 0L && !intentional) LibFreeRDP.setVisible(instance, value)
         synchronized(frameLock) { scheduler.setVisibleLocked(value) }
         if (value) {
             beginDraw()
@@ -122,6 +131,7 @@ class RdpSession(app: Application) :
     @Volatile private var activeLayout = KeyboardViewport.COMPACT_PORTRAIT
     internal var requestedScale: Int? = null
     private var sentScale: Int? = null
+    internal fun needsRemoteScale(scale: Int?) = sentScale != scale
     private var screenResizePending = false
     private var pendingDesktopSize: Pair<Int, Int>? = null
     private val _vncResizable = MutableStateFlow(false)
@@ -131,7 +141,7 @@ class RdpSession(app: Application) :
 
     // 显示控制通道只回报像素尺寸，倍率单独去重，避免等待不会到来的尺寸回调。
     internal fun applyRemoteScale(): Boolean {
-        if (sentScale == requestedScale) return true
+        if (!needsRemoteScale(requestedScale)) return true
         if (!active() || _liveResizeBusy.value || vnc != null) return false
         // 切屏请求尚未回报时，倍率更新也要带上新尺寸，避免把画面改回旧尺寸。
         return sendRdpLayout(instance, pendingDesktopSize ?: remoteResolution.value ?: return false)
@@ -256,7 +266,16 @@ class RdpSession(app: Application) :
 
     // 即使按下后已松开，也不能把等待中的语音粘贴到新选择的位置。
     private var inputRevision = 0L
-    private fun prioritizeInput() {
+    private val motion = PointerMotion { x, y ->
+        val bitmap = frame
+        if (active() && instance != 0L && bitmap != null) {
+            // 等待下一帧时远端可能已经切换分辨率。
+            LibFreeRDP.sendCursorEvent(instance, minOf(x, bitmap.width - 1), minOf(y, bitmap.height - 1), 0x0800)
+        }
+    }
+
+    private fun prioritizeInput(moving: Boolean = false) {
+        if (!moving) motion.flush()
         if (visible) vnc?.input() ?: scheduler.input()
     }
 
@@ -406,7 +425,7 @@ class RdpSession(app: Application) :
             // 用户可能已退出或改连另一台电脑。过期句柄从未启动，无需取消连接。
             main.post {
                 if (attempt != generation || intentional) {
-                    if (prepared.handle != 0L) LibFreeRDP.freeInstance(prepared.handle)
+                    if (prepared.handle != 0L) disposal.launch { LibFreeRDP.freeInstance(prepared.handle) }
                 } else startPrepared(prepared)
             }
         }
@@ -475,7 +494,7 @@ class RdpSession(app: Application) :
             vnc = null
             _vncResizable.value = false
         }
-        client.close()
+        disposal.launch { client.close() }
         lastClipboard = null
         updateClipboardListener()
         keys.releaseAll(notifyRemote = false)
@@ -502,6 +521,8 @@ class RdpSession(app: Application) :
         _capsLocked.value = false
         instance = handle
         LibFreeRDP.register(handle, this)
+        if (!visible) LibFreeRDP.setVisible(handle, false)
+        if (profile?.audio == AudioMode.DEVICE) audio = RemoteAudio(appContext, main)
         if (!runCatching { LibFreeRDP.connect(handle) }.getOrDefault(false)) {
             error.value = "无法启动远程连接。"
             cleanup(handle, false)
@@ -529,6 +550,8 @@ class RdpSession(app: Application) :
     }
 
     fun close() {
+        if (intentional) return
+        motion.reset()
         lan.stop()
         intentional = true
         generation++
@@ -543,7 +566,27 @@ class RdpSession(app: Application) :
             return
         }
         val id = instance
-        if (id != 0L) LibFreeRDP.cancelConnection(id) else _state.value = LinkState.CLOSED
+        if (id == 0L) {
+            _state.value = LinkState.CLOSED
+            return
+        }
+        // 退出页面不等网络断开。终止回调到达前保留句柄，避免串用共享音频设备。
+        audio?.close()
+        audio = null
+        certificate.value = null
+        needsAuth.value = false
+        updateClipboardListener()
+        synchronized(frameLock) {
+            frame = null
+            scheduler.resetLocked()
+        }
+        _remoteResolution.value = null
+        _state.value = LinkState.CLOSING
+        val stopMic = microphone && profile?.mic == true
+        disposal.launch {
+            LibFreeRDP.cancelConnection(id)
+            if (stopMic) LibFreeRDP.stopMicrophone(id)
+        }
     }
 
     internal fun answerCertificate(trust: CertificateTrust) {
@@ -557,11 +600,14 @@ class RdpSession(app: Application) :
     }
 
     fun foreground(v: Boolean) {
+        if (v) audio?.foreground()
         if (clipboardForeground != v) {
             foregroundEpoch++
             clipboardForeground = v
         }
         if (!v) {
+            motion.flush()
+            motion.reset()
             inputNotice.value = null
             _inputEpoch.update { it + 1 }
             releaseKeys()
@@ -575,10 +621,13 @@ class RdpSession(app: Application) :
         main.removeCallbacks(reconnectTimeout)
         val interrupted = !closed && _state.value == LinkState.RECONNECTING && !blockedRecovery
         if (interrupted) recovery.afterDisconnect() else recovery.stop()
+        motion.reset()
         instance = 0
         reconnectingHandle = 0
         LibFreeRDP.unregister(id)
-        LibFreeRDP.freeInstance(id)
+        audio?.close()
+        audio = null
+        disposal.launch { LibFreeRDP.freeInstance(id) }
         keys.releaseAll(notifyRemote = false)
         buttons.clear()
         lastClipboard = null
@@ -665,6 +714,7 @@ class RdpSession(app: Application) :
         reconnectingHandle = inst
         main.post {
             if (instance != inst || intentional) return@post
+            motion.reset()
             if (_state.value != LinkState.RECONNECTING) main.postDelayed(reconnectTimeout, 45_000)
             timing.reconnecting()
             sentScale = 0
@@ -688,8 +738,9 @@ class RdpSession(app: Application) :
                 ?: run {
                     val pending = CompletableFuture<Pair<String, String>?>()
                     authAnswer = pending
-                    needsAuth.value = true
                     try {
+                        if (intentional) return false
+                        needsAuth.value = true
                         pending.get(90, TimeUnit.SECONDS)
                     } catch (_: Exception) {
                         null
@@ -766,7 +817,7 @@ class RdpSession(app: Application) :
     }
 
     private fun setFrameSize(width: Int, height: Int, preserveSameSize: Boolean) {
-        if (width <= 0 || height <= 0 || width.toLong() * height > 32_000_000L) return
+        if (intentional || width <= 0 || height <= 0 || width.toLong() * height > 32_000_000L) return
         _remoteResolution.value = width to height
         synchronized(frameLock) {
             val old = frame
@@ -1054,8 +1105,14 @@ class RdpSession(app: Application) :
         val changedMode = pointerFollowsViewport != follow
         pointerFollowsViewport = follow
         if (!changedMode && px == oldX && py == oldY) return
-        prioritizeInput()
-        vnc?.pointer(px, py) ?: LibFreeRDP.sendCursorEvent(instance, px, py, 0x0800)
+        prioritizeInput(moving = true)
+        val client = vnc
+        when {
+            client != null -> client.pointer(px, py)
+            // 保留按住鼠标时的完整路径，远端画笔和拖选依赖中间点。
+            buttons.held -> LibFreeRDP.sendCursorEvent(instance, px, py, 0x0800)
+            else -> motion.move(px, py)
+        }
         repaintCursor()
     }
 

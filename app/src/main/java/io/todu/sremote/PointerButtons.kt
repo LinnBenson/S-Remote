@@ -6,6 +6,8 @@ internal class PointerButtons(private val send: (Boolean, Boolean) -> Boolean) {
     private val web = mutableSetOf<Boolean>()
     private val pending = mutableSetOf<Boolean>()
 
+    val held get() = pressed.isNotEmpty() || web.isNotEmpty()
+
     fun event(right: Boolean, down: Boolean, fromWeb: Boolean = false): Boolean {
         if (!flush() && down) return false
         val mine = if (fromWeb) web else pressed
