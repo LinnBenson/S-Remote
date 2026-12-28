@@ -126,8 +126,7 @@ internal fun RemoteDeck(
                     override fun key(vk: Int, down: Boolean) = currentOutput.key(vk, down)
 
                     override fun relative(dx: Float, dy: Float) {
-                        // 框选保持一比一移动，避免拖动终点越过目标。
-                        val gain = if (selectionHeld) 1f else acceleration.gain(dx, dy)
+                        val gain = acceleration.gain(dx, dy)
                         val scale = gain * settings.pointerSpeed / 100f
                         currentOutput.relative(dx * scale, dy * scale)
                     }

@@ -35,7 +35,6 @@ internal class LanDeck(
     private var padGesture = false
     private val held = linkedSetOf<Int>()
     private val buttons = mutableSetOf<Boolean>()
-    private var selecting = false
     private var lastSignal = 0L
     private var lastVoiceState: String? = null
     private var highlighted = emptySet<DeckKey>()
@@ -94,7 +93,6 @@ internal class LanDeck(
         held.toList().asReversed().forEach { key(it, false) }
         buttons.toList().forEach { button(it, false) }
         fingers.clear()
-        selecting = false
     }
 
     /** 每帧带会话代次，旋转或切换会话后丢弃旧触点。移动帧可合并多个手指。 */
@@ -207,10 +205,8 @@ internal class LanDeck(
         return ok
     }
 
-    override fun highlightSelection(active: Boolean) { selecting = active }
-
     override fun relative(dx: Float, dy: Float) {
-        val gain = if (selecting) 1f else acceleration.gain(dx, dy, SystemClock.uptimeMillis())
+        val gain = acceleration.gain(dx, dy, SystemClock.uptimeMillis())
         val scale = gain * settings.pointerSpeed / 100f
         session.relative(dx * scale, dy * scale)
     }
