@@ -126,7 +126,11 @@ sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'cmak
 
 ---
 
-## 第三方开源许可
+## 开源许可
+
+S Remote 的原创代码采用 [Apache License 2.0](LICENSE)。第三方组件及其修改版本保留各自的许可声明。
+
+### 第三方开源许可
 
 你随时可以在应用内「设置 → 关于 S Remote → 开源许可」中离线查阅所有第三方组件的完整许可原文：
 
