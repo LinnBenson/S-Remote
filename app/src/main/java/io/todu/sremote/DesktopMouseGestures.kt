@@ -14,7 +14,6 @@ internal class DesktopMouseGestures(
 ) {
     private val input = DeckInput(
         slop, wheelStep, ViewConfiguration.getDoubleTapTimeout().toLong(), output,
-        holdMs = ViewConfiguration.getLongPressTimeout().toLong(),
     )
     private val points = ArrayList<DeckInput.Point>(2)
     private val handler = Handler(Looper.getMainLooper())

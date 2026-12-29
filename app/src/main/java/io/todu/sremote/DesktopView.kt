@@ -96,19 +96,20 @@ class DesktopView(context: Context) : FrameLayout(context) {
     private var horizontalScroll = false
     private var touchWheel = 0f
     private val wheelStep get() = 12f * resources.displayMetrics.density * 100f / mouseSettings.scrollSpeed
+    private var pairTap = false
+    private var secondX = 0f
+    private var secondY = 0f
+    private var secondId = -1
     private var longPressed = false
-    private val touchRightClick = Runnable {
+    private val touchHold = Runnable {
         val s = session ?: return@Runnable
         if (relativeMode || ignoreOutside || two || moved || longPressed) return@Runnable
         val g = geometry() ?: return@Runnable
         if (!g.contains(firstX, firstY)) return@Runnable
-        // 固定在落指位置，右键菜单弹出后吞掉本次手势剩余的移动和抬起。
-        longPressed = true
         s.move(g.x(firstX), g.y(firstY))
-        if (s.tryPointerButton(right = true, down = true)) {
-            s.button(right = true, down = false)
-            mouseOutput.keyFeedback()
-        }
+        held = s.tryPointerButton(right = false, down = true)
+        longPressed = true
+        if (held) mouseOutput.keyFeedback()
     }
     private var mouseGestures: DesktopMouseGestures? = null
     private var mouseScale = 1f
@@ -305,6 +306,7 @@ class DesktopView(context: Context) : FrameLayout(context) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 requestFocus()
+                pairTap = false
                 longPressed = false
                 // 第二次落指先不移动远端指针，避免细微偏差被放大成两次异地点击。
                 dragCandidate = tapTransform === g && lastTapUp >= 0 &&
@@ -326,10 +328,17 @@ class DesktopView(context: Context) : FrameLayout(context) {
                     tapY = g.y(firstY)
                     s.move(tapX, tapY)
                 }
-                ui.postAtTime(touchRightClick, e.downTime + ViewConfiguration.getLongPressTimeout())
+                ui.postAtTime(touchHold, e.downTime + POINTER_HOLD_MS)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                ui.removeCallbacks(touchRightClick)
+                ui.removeCallbacks(touchHold)
+                pairTap = !two && !moved && !longPressed && e.pointerCount == 2 &&
+                    e.eventTime - e.downTime <= 105L
+                if (pairTap) {
+                    secondId = e.getPointerId(e.actionIndex)
+                    secondX = e.getX(e.actionIndex)
+                    secondY = e.getY(e.actionIndex)
+                }
                 if (held) {
                     s.button(down = false)
                     held = false
@@ -339,17 +348,24 @@ class DesktopView(context: Context) : FrameLayout(context) {
             }
             MotionEvent.ACTION_MOVE -> {
                 if (e.pointerCount > 1) updateMultiTouch(e, begin = false)
-                else if (!two && !longPressed) moveTouch(e, s, g)
+                else if (!two) moveTouch(e, s, g)
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 updateMultiTouch(e, begin = false)
                 multiTouch.end()
             }
             MotionEvent.ACTION_UP -> {
-                ui.removeCallbacks(touchRightClick)
+                ui.removeCallbacks(touchHold)
                 // 快速划动的最后一段位移有时只随抬起事件送达。
-                if (!two && !longPressed) moveTouch(e, s, g)
-                if (held) s.button(down = false)
+                if (!two) moveTouch(e, s, g)
+                if (pairTap && isPairTap(e) && g.contains(firstX, firstY)) {
+                    // 以第一指为准，另一指只用来区分左右键。
+                    s.move(g.x(firstX), g.y(firstY))
+                    if (s.tryPointerButton(right = true, down = true)) {
+                        s.button(right = true, down = false)
+                        mouseOutput.keyFeedback()
+                    }
+                } else if (held) s.button(down = false)
                 else if (!moved && !two && !longPressed) {
                     if (clickTouch(s, g, e.eventTime)) performClick()
                 }
@@ -380,16 +396,16 @@ class DesktopView(context: Context) : FrameLayout(context) {
             val dx = e.x - firstX
             val dy = e.y - firstY
             if (dx * dx + dy * dy <= slop * slop) return
-            ui.removeCallbacks(touchRightClick)
+            ui.removeCallbacks(touchHold)
             moved = true
             horizontalScroll = abs(dx) > abs(dy)
-            if (dragCandidate) {
+            if (dragCandidate && !longPressed) {
                 // 拖动仍从第二次实际按下的位置开始。
                 s.move(g.x(firstX), g.y(firstY))
                 held = s.tryPointerButton(right = false, down = true)
             }
         }
-        if (dragCandidate) {
+        if (dragCandidate || longPressed) {
             if (held) s.move(g.x(e.x), g.y(e.y))
             return
         }
@@ -407,7 +423,20 @@ class DesktopView(context: Context) : FrameLayout(context) {
         pan = ::panDesktop,
     )
 
+    /** 两指分别检查，避免捏合时中心不动被误判为右键。 */
+    private fun isPairTap(event: MotionEvent): Boolean {
+        if (event.eventTime - event.downTime > 325L) return false
+        for (i in 0 until event.pointerCount) {
+            val second = event.getPointerId(i) == secondId
+            val dx = event.getX(i) - (if (second) secondX else firstX)
+            val dy = event.getY(i) - (if (second) secondY else firstY)
+            if (dx * dx + dy * dy > slop * slop) return false
+        }
+        return true
+    }
+
     private fun updateMultiTouch(event: MotionEvent, begin: Boolean) {
+        if (pairTap && !isPairTap(event)) pairTap = false
         val count = event.pointerCount
         if (count !in 2..3 || longPressed) {
             multiTouch.end()
@@ -654,7 +683,7 @@ class DesktopView(context: Context) : FrameLayout(context) {
         virtualKeys?.clear()
         mouseGestures?.cancel()
         multiTouch.end()
-        ui.removeCallbacks(touchRightClick)
+        ui.removeCallbacks(touchHold)
         if (held || (externalButtons and MotionEvent.BUTTON_PRIMARY) != 0)
             session?.button(down = false)
         if ((externalButtons and MotionEvent.BUTTON_SECONDARY) != 0)
@@ -665,6 +694,7 @@ class DesktopView(context: Context) : FrameLayout(context) {
         dragCandidate = false
         held = false
         two = false
+        pairTap = false
         longPressed = false
         ignoreOutside = true
         wheel = 0f

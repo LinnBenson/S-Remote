@@ -3,6 +3,8 @@ package io.todu.sremote
 import kotlin.math.abs
 import kotlin.math.hypot
 
+internal const val POINTER_HOLD_MS = 400L
+
 internal enum class DeckScroll {
     UP,
     DOWN,
@@ -137,6 +139,9 @@ internal class DeckInput(
         if (active.isNotEmpty()) cancel()
     }
 
+    private fun holdDelay(key: DeckKey) =
+        if (key.action == DeckAction.PAD) POINTER_HOLD_MS else holdMs
+
     fun down(p: Point, key: DeckKey?, now: Long, zoneRight: Boolean? = null) {
         // 先反馈再处理可能涉及远端发送的旧点击。双指手势的第二指不重复振动。
         val feedbackOnDown = key != null && key.action != DeckAction.PAD &&
@@ -176,7 +181,7 @@ internal class DeckInput(
             // 网页按键区只处理按键，长按修饰键、退格和方向键仍沿用原行为。
             val timed = !separatePad || key?.action == DeckAction.PAD ||
                 key?.action == DeckAction.MODIFIER || key?.code == 0x08 || (key?.code ?: 0) in 0x25..0x28
-            holdAt = if (key != null && timed) now + holdMs else null
+            holdAt = if (key != null && timed) now + holdDelay(key) else null
         } else {
             // 第二根手指按下后，转入组合键、滚动或右键判断。
             flushArmed()
@@ -186,6 +191,15 @@ internal class DeckInput(
             active.values.filter { it.key?.action == DeckAction.MODIFIER && !it.moved }
         val f = Finger(p, key, now, mods, zoneRight, feedbackOnDown)
         active[p.id] = f
+        // 独立鼠标键落指即按下，后续触点只负责移动，不接管松键。
+        if (active.size == 1 && zoneRight != null) {
+            cycle.add(f)
+            holdAt = null
+            flushArmed()
+            startDrag(f, zoneRight)
+            updateHighlight()
+            return
+        }
         // 连续打字最常见的是独立键帽。沿用 tap 处理锁定的修饰键和连发计时，
         // 不为无组合的单键创建临时修饰键列表。
         if (separatePad && active.size == 1 && key?.action == DeckAction.KEY) {
@@ -272,15 +286,15 @@ internal class DeckInput(
         if (mode == Mode.DRAG) {
             // 按住边缘按钮拖动时，另一根手指仍可移动指针。
             val moving = active.values.firstOrNull { it.start.id != dragOwner } ?: first
+            if (!moving.moved) return
             move(moving.last.x - moving.previous.x, moving.last.y - moving.previous.y)
         } else if (active.size >= 2) {
             handleTwoFingerMotion(points.size)
         } else if (mode == Mode.CANDIDATE && cycle.size == 1 && first.moved) {
             holdAt = null
-            if (armed != null || first.zoneRight != null) {
-                val right = armed == null && first.zoneRight == true
+            if (armed != null) {
                 armed = null // 拖动前取消暂存的点击，避免误发按键。
-                startDrag(first, right)
+                startDrag(first, right = false)
             } else mode = Mode.MOVE
             move(first.last.x - first.start.x, first.last.y - first.start.y)
         } else if (mode == Mode.MOVE && cycle.size == 1) {
@@ -375,9 +389,13 @@ internal class DeckInput(
                 f.key?.action == DeckAction.MODIFIER && now - f.downAt >= holdMs -> {
                     toggleModifier(f.key)
                 }
-                f.key != null && now - f.downAt >= holdMs &&
+                f.key != null && now - f.downAt >= holdDelay(f.key) &&
                     (!separatePad || f.key.action == DeckAction.PAD || f.key.code == 0x08 || f.key.code in 0x25..0x28) ->
-                    handleHold(f.key, now, false)
+                    // 主线程忙时，松手可能早于定时回调到达。
+                    if (f.key.action == DeckAction.PAD) {
+                        armed = null
+                        confirmedPadTap(false)
+                    } else handleHold(f.key, now, false)
                 else -> solo(f, now)
             }
         } else if (mode == Mode.CANDIDATE && possiblePair()) {
@@ -450,7 +468,14 @@ internal class DeckInput(
             val f = active.values.singleOrNull()
             if (f?.key != null && !f.moved && (mode == Mode.CANDIDATE || mode == Mode.REPEAT)) {
                 // 长按修饰键后仍允许另一指直接组合，单独松手才保留一次选择。
-                if (f.key.action == DeckAction.MODIFIER) output.keyFeedback() else handleHold(f.key, now, true)
+                when (f.key.action) {
+                    DeckAction.MODIFIER -> output.keyFeedback()
+                    DeckAction.PAD -> {
+                        armed = null
+                        startDrag(f, right = false)
+                    }
+                    else -> handleHold(f.key, now, true)
+                }
                 updateHighlight()
             }
         }
@@ -558,10 +583,8 @@ internal class DeckInput(
         mode = Mode.DRAG
         dragOwner = f.start.id
         dragRight = right
-        if (!right) {
-            if (!f.feedbackOnDown) output.keyFeedback()
-            output.highlightSelection(true)
-        }
+        if (!f.feedbackOnDown) output.keyFeedback()
+        if (!right) output.highlightSelection(true)
     }
 
     private fun releaseDrag() {
@@ -645,10 +668,11 @@ internal class DeckInput(
     }
 
     private fun updateHighlight() {
+        // 只高亮手指实际按住的独立按键，触控区长按和拖选也会发送左键按下。
+        output.highlightPadButton(dragOwner?.let { active[it]?.zoneRight })
         // 网页就地显示按压反馈，仅同步需要跨手势保留的选中状态。
         if (separatePad) {
             output.highlight(latched.toSet())
-            output.highlightPadButton(if (mode == Mode.DRAG && dragRight) true else null)
             return
         }
         val visible = if (mode == Mode.CANDIDATE || mode == Mode.KEYS || mode == Mode.REPEAT) {
@@ -658,13 +682,6 @@ internal class DeckInput(
             }
         } else latched.toSet()
         output.highlight(visible)
-        output.highlightPadButton(
-            when (mode) {
-                Mode.CANDIDATE -> active.values.singleOrNull()?.zoneRight
-                Mode.DRAG -> if (dragRight) true else null
-                else -> null
-            }
-        )
     }
 
     private companion object {

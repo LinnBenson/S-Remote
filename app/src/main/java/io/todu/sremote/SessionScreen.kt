@@ -82,7 +82,7 @@ internal fun SessionScreen(
     var resizingDivider by remember(layout) { mutableStateOf(false) }
     var dividerFraction by remember(layout) { mutableStateOf(keyboardFraction) }
     var desktop by remember { mutableStateOf<DesktopView?>(null) }
-    LaunchedEffect(layout, mouse, inputEpoch, desktop) {
+    LaunchedEffect(layout, mouse, inputEpoch, desktop, visible) {
         desktop?.resetInput()
     }
     var zoom by remember(layout) { mutableFloatStateOf(initialZoom) }
@@ -96,7 +96,7 @@ internal fun SessionScreen(
     if (client != null && visible && state == LinkState.CONNECTED && !typing) {
         // 手机显示录音浮条时仍要接收网页的松手和取消。
         val beginVoice by rememberUpdatedState(startVoice)
-        DisposableEffect(client, inputEpoch, keyboardSettings, layout) {
+        DisposableEffect(client, inputEpoch, keyboardSettings, layout, mouse) {
             val remoteVoice = LanVoice(voice) {
                 open = false
                 beginVoice()
@@ -335,11 +335,11 @@ internal fun SessionScreen(
                     },
                     { dividerFraction = it },
                 )
-                key(layout) {
+                key(layout, mouse) {
                     SessionKeyboard(
                         session,
                         inputEpoch,
-                        state == LinkState.CONNECTED,
+                        visible && state == LinkState.CONNECTED,
                         panelHeight,
                         keyboardSettings,
                         fn,
